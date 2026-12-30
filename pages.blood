@@ -440,7 +440,7 @@ fn bots_page(a: App) -> str {
     let pct: u64 = if a.local_total > 0 { a.local_got * 100 / a.local_total } else { 0 }
     if pct > 100 { pct = 100 }
     let status: str = if a.local_status.is_empty() { "CyberPal98 is a small local buddy. No account or API key." } else { a.local_status.clone() }
-    let out: str = "<div class='pad col grow bots-setup'>"
+    let out: str = "<div class='pad col grow bots-setup' style='overflow:auto'>"
     out.push("<b>Local buddy</b>")
     out.push("<p>${esc(status)}</p>")
     out.push("<div class='bar'><i style='width:$pct%'></i></div>")
@@ -456,8 +456,8 @@ fn bots_page(a: App) -> str {
     out.push("<div class='row wrap'>${button("bot-preset:openai", "OpenAI", "")}${button("bot-preset:xai", "xAI", "")}${button("bot-preset:openrouter", "OpenRouter", "")}${button("bot-preset:ollama", "Ollama", "")}${button("bot-preset:lmstudio", "LM Studio", "")}</div>")
     out.push("<label>Screen name:${input(a, "bot-name", "Bot screen name", "maxlength='16'")}</label>")
     out.push("<label>API base URL:${input(a, "bot-url", "API base URL", "")}</label>")
-    out.push("<label>API key (optional for local servers):<input id='bot-key' data-field type='password' aria-label='API key' value='${esc(field(a, "bot-key"))}' autocomplete='off'></label>")
-    out.push("<label>Model:${input(a, "bot-model", "Model", "")}</label>")
+    out.push("<label>API key (optional for local servers):<input id='bot-key' data-field type='password' aria-label='API key' value='' autocomplete='new-password'></label>")
+    out.push("<label>Model:${input(a, "bot-model", "Model", "placeholder='model name, if the server needs one'")}</label>")
     out.push("<label>Personality (optional):${input(a, "bot-person", "Personality", "")}</label>")
     if !a.bot_error.is_empty() { out.push("<div class='err' role='alert'>${esc(a.bot_error)}</div>") }
     out.push("<div class='row'>${button("bot-save", "Save Buddy", "style='font-weight:bold'")}</div>")

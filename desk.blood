@@ -539,7 +539,7 @@ fn buddies_window(mut a: App) {
 fn bots_window(mut a: App) {
     send(mut a, "GET", "bots", "", "bots")
     send(mut a, "GET", "buddy", "", "buddy")
-    let _ = open(mut a, Win { id: "bots", pane: .Bots, title: "AI Buddy Setup", icon: "people", w: 420.0, h: 430.0, anchor: .Middle })
+    let _ = open(mut a, Win { id: "bots", pane: .Bots, title: "AI Buddy Setup", icon: "people", w: 440.0, h: 520.0, anchor: .Middle })
     if field(a, "bot-url").is_empty() { a.fields.insert("bot-url", "https://api.openai.com/v1") }
     if field(a, "bot-model").is_empty() { a.fields.insert("bot-model", "gpt-4o-mini") }
 }
@@ -1071,6 +1071,7 @@ fn act(mut a: App, line: str, e: Event) {
         "bot-preset" => {
             let url: str = aol_blood.bots.preset_url(arg)
             if !url.is_empty() { set_field(mut a, "bot-url", url) }
+            set_field(mut a, "bot-model", aol_blood.bots.preset_model(arg))
         }
         "bot-save" => {
             let keep: bool = field(a, "bot-key").is_empty() && !a.bot_edit.is_empty()

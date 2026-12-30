@@ -149,16 +149,10 @@ fn public_book(data_path: str) -> bots.PublicBook needs { std.sys.Fs } {
     bots.PublicBook { bots: out, local_ready: ready, local_status: status.message.clone(), local_got: status.got, local_total: status.total }
 }
 
-fn env_key() -> str needs { std.sys.Env } {
-    let a: str = std.sys.Env.var("AOL_BOT_KEY") ?? ""
-    if !a.is_empty() { return a }
-    std.sys.Env.var("OPENAI_API_KEY") ?? ""
-}
-
 fn bot_key(bot: bots.Bot) -> str needs { std.sys.Env } {
-    if !bot.api_key.is_empty() { return bot.api_key.clone() }
-    if bot.kind == "local" { return "" }
-    env_key()
+    let aol_key: str = std.sys.Env.var("AOL_BOT_KEY") ?? ""
+    let aol_host: str = std.sys.Env.var("AOL_BOT_HOST") ?? ""
+    bots.env_key_for(bot, aol_key, aol_host)
 }
 
 fn self_exe() -> str needs { std.sys.Fs } {
@@ -194,10 +188,35 @@ fn write_job(data_path: str, job: bots.JobIn) needs { std.sys.Fs } fails { std.s
     std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(job)))?
 }
 
-fn read_job_out(data_path: str, id: str) -> bots.JobOut needs { std.sys.Fs } {
+fn forget_file(path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("rm")
+    cmd.args = ["-f", path.clone()]
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+fn forget_job(data_path: str, id: str) needs { std.sys.Process } {
+    let dir: str = jobs_dir(data_path)
+    forget_file("$dir/$id.json")
+    forget_file("$dir/$id.out.json")
+}
+
+fn sweep_jobs(data_path: str) needs { std.sys.Fs, std.sys.Process } {
+    let dir: str = jobs_dir(data_path)
+    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    for e in entries {
+        if !e.name.ends_with(".out.json") { continue }
+        let id: str = e.name[..e.name.len() - 9].clone()
+        let out = read_job_out(data_path, id)
+        let _ = out
+    }
+}
+
+fn read_job_out(data_path: str, id: str) -> bots.JobOut needs { std.sys.Fs, std.sys.Process } {
     let path: str = "${jobs_dir(data_path)}/$id.out.json"
     if std.sys.Fs.exists(path) ?? false {
-        return std.json.decode_bytes<bots.JobOut>(std.sys.Fs.read(path) ?? []) ?? bots.JobOut { id: id.clone(), state: "error", error: "The buddy could not answer just now. Try again in a moment." }
+        let out = std.json.decode_bytes<bots.JobOut>(std.sys.Fs.read(path) ?? []) ?? bots.JobOut { id: id.clone(), state: "error", error: "The buddy could not answer just now. Try again in a moment." }
+        if out.state != "pending" { forget_job(data_path, id) }
+        return out
     }
     bots.JobOut { id: id.clone(), state: "pending" }
 }
@@ -212,8 +231,12 @@ fn guard(req: http.Request, port: u64) -> Option<http.Response> {
 /// Calls an OpenAI-compatible chat completions endpoint. Used by the helper process and tests.
 pub fn complete_chat(bot: bots.Bot, turns: Vec<bots.ChatTurn>) -> str needs { http.Client, std.sys.Env } {
     let url: str = bots.chat_url(bot.base_url)
-    let req_body = bots.ChatReq { model: bot.model.clone(), messages: bots.build_messages(bot, turns) }
-    let req = http.ClientRequest.post(url).with_json(req_body).with_timeout(http.ClientTimeout { total_ms: 90_000, headers_ms: 90_000, idle_ms: 90_000, connect_ms: 10_000 }).with_max_response_bytes(256 * 1024)
+    let messages = bots.build_messages(bot, turns)
+    let req = if bot.kind == "local" {
+        http.ClientRequest.post(url).with_json(bots.LocalChatReq { model: bot.model.clone(), messages: messages })
+    } else {
+        http.ClientRequest.post(url).with_json(bots.ApiChatReq { model: bot.model.clone(), messages: messages })
+    }.with_timeout(http.ClientTimeout { total_ms: 90_000, headers_ms: 90_000, idle_ms: 90_000, connect_ms: 10_000 }).with_max_response_bytes(256 * 1024)
     let key: str = bot_key(bot)
     if !key.is_empty() {
         req = req.with_bearer(key) catch { _ => return "" }
@@ -233,19 +256,73 @@ fn health_ok() -> bool needs { http.Client } {
     resp.is_ok()
 }
 
+fn pid_path(data_path: str) -> str { "${buddy_dir(data_path)}/llama.pid" }
+
+fn lock_path(data_path: str) -> str { "${buddy_dir(data_path)}/llama.lock" }
+
+fn pid_alive(pid: str) -> bool needs { std.sys.Process } {
+    if pid.trim().is_empty() { return false }
+    let cmd = std.sys.command("kill")
+    cmd.args = ["-0", pid.trim()]
+    let ran = std.sys.Process.run(cmd) catch { _ => return false }
+    let _ = ran
+    true
+}
+
+fn read_pid(data_path: str) -> str needs { std.sys.Fs } {
+    let path: str = pid_path(data_path)
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    (std.bytes.to_str(std.sys.Fs.read(path) ?? []) ?? "").trim()
+}
+
+fn stop_local(data_path: str) needs { std.sys.Fs, std.sys.Process } {
+    let pid: str = read_pid(data_path)
+    if pid_alive(pid) {
+        let cmd = std.sys.command("kill")
+        cmd.args = [pid]
+        let _ = std.sys.Process.run(cmd) catch { _ => return }
+    }
+    forget_file(pid_path(data_path))
+}
+
+fn wait_healthy() -> bool needs { std.sys.Clock, http.Client } {
+    for _ in 0..300 {
+        if health_ok() { return true }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    health_ok()
+}
+
 fn start_local(data_path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } {
     if health_ok() { return }
     let server: str = "${buddy_dir(data_path)}/llama/llama-server"
     let model: str = "${buddy_dir(data_path)}/models/${bots.LOCAL_MODEL}"
     if !(std.sys.Fs.exists(server) ?? false) || !(std.sys.Fs.exists(model) ?? false) { return }
+    let _ = try std.sys.Fs.make_dir_all(buddy_dir(data_path))
+    let locked = std.sys.Fs.lock_path(lock_path(data_path)) catch { _ => return }
+    if health_ok() {
+        locked.release()
+        return
+    }
+    let existing: str = read_pid(data_path)
+    if pid_alive(existing) {
+        let _ = wait_healthy()
+        locked.release()
+        return
+    }
     let cmd = std.sys.command(server)
     cmd.args = ["-m", model, "--host", "127.0.0.1", "--port", "${bots.LOCAL_PORT}", "-c", "2048", "-n", "80", "--temp", "0.75"]
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { _ => return }
-    release_child(move child)
-    for _ in 0..50 {
-        if health_ok() { return }
-        std.sys.Clock.sleep(std.time.millis(200))
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        _ => {
+            locked.release()
+            return
+        },
     }
+    let pid: str = "${child.pid()}"
+    let _ = try std.sys.Fs.write_atomic(pid_path(data_path), std.bytes.of_str(pid))
+    release_child(move child)
+    let _ = wait_healthy()
+    locked.release()
 }
 
 fn write_out(path: str, out: bots.JobOut) needs { std.sys.Fs } {
@@ -260,7 +337,7 @@ fn run_job(path: str) needs { std.sys.Host, http.Client, std.sys.Clock } {
     if job.kind == "setup" {
         let script: str = "${job.root}/setup-buddy.sh"
         let cmd = std.sys.command("sh")
-        cmd.args = [script]
+        cmd.args = [script, job.data_dir.clone()]
         cmd.cwd = job.root.clone()
         let ran = std.sys.Process.run(cmd) catch {
             _ => {
@@ -270,7 +347,6 @@ fn run_job(path: str) needs { std.sys.Host, http.Client, std.sys.Clock } {
         }
         let _ = ran
         write_out(out_path, bots.JobOut { id: job.id.clone(), state: "done", text: "ready" })
-        return
         return
     }
     let data_path: str = "${job.data_dir}/state.json"
@@ -376,8 +452,8 @@ layer App.Aol(move data_path: str, move web_root: str, port: u64): http.App need
             if body.model.trim().is_empty() { return err(400, "Enter a model name.") }
             let book = load_book(data_path)
             let kept: str = ""
-            if body.keep_key {
-                if bots.find_bot(book, name) is .Some(old) { kept = old.api_key.clone() }
+            if bots.find_bot(book, name) is .Some(old) {
+                if bots.keep_saved_key(old.base_url, body.base_url, body.keep_key) { kept = old.api_key.clone() }
             }
             let key: str = if body.api_key.is_empty() { kept } else { body.api_key.clone() }
             book.bots.retain { b => bots.fold(b.name) != bots.fold(name) }
@@ -441,7 +517,7 @@ layer App.Aol(move data_path: str, move web_root: str, port: u64): http.App need
     }
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, http.RouteConflict } {
     // Blood's args list starts at the first argument, not the program name.
     let args = std.os.args()
     if args.len() >= 2 && args[0] == "--job" {
@@ -461,8 +537,15 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
         std.sys.Stdio.eprintln("Cannot find $web_root/aol.wasm. Run ./build.sh first.")
         return
     }
+    sweep_jobs(data_path)
     std.sys.Stdio.eprintln("AOL in Blood is ready: http://127.0.0.1:$port_n")
+    let stop_path: str = data_path.clone()
     provide { std.sys.Host, App.Aol(data_path, web_root, port_n) } {
-        http.serve(port_n.to_u16())?
+        let listener = http.listen(port_n.to_u16())?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { signals.close() ?? () }
+        http.serve_on_signals(listener, signals, http.ServeOptions {}, |_ms: u64| -> http.TickAction { .Continue })?
+        stop_local(stop_path)
     }
 }

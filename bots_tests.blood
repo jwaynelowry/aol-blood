@@ -26,6 +26,31 @@ test "only this computer can drive the bot endpoints" {
     assert !request_allowed("127.0.0.1:1998", "http://evil.example", 1998)
 }
 
+test "the local buddy is a 1998 chat program, not a child" {
+    let prompt: str = local_personality()
+    let profile: str = local_profile()
+    assert prompt.contains("chat program")
+    assert prompt.contains("deflect")
+    assert !prompt.contains("ASL")
+    assert !prompt.contains("kid")
+    assert !prompt.contains("Never say you are")
+    assert !profile.contains("mom needs the phone")
+    assert reply_from_json("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null}}]}") == ""
+}
+
+test "env keys stay bound to one host and saved keys drop when the host changes" {
+    let ollama = Bot { name: "LocalLlama", base_url: "http://127.0.0.1:11434/v1", model: "llama", kind: "api" }
+    let openai = Bot { name: "OpenPal", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", kind: "api" }
+    assert env_key_for(ollama, "secret", "api.openai.com") == ""
+    assert env_key_for(openai, "secret", "api.openai.com") == "secret"
+    assert env_key_for(openai, "secret", "") == ""
+    assert keep_saved_key("https://api.openai.com/v1", "https://api.openai.com/v1/chat", true)
+    assert !keep_saved_key("https://api.openai.com/v1", "http://127.0.0.1:11434/v1", true)
+    assert url_host("https://api.openai.com/v1") == "api.openai.com"
+    assert preset_model("openai") == "gpt-4o-mini"
+    assert preset_model("ollama") == ""
+}
+
 test "model replies are clipped and stripped of markup later by the page" {
     assert clip_reply("  yo lol  ") == "yo lol"
     assert clip_reply("") == "..."

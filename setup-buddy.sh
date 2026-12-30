@@ -3,12 +3,23 @@
 set -eu
 cd "$(dirname "$0")"
 
-DATA_DIR="${AOL_DATA_DIR:-data}"
+if [ "${1:-}" != "" ]; then
+  DATA_DIR="$1"
+elif [ -n "${AOL_DATA:-}" ]; then
+  DATA_DIR=$(dirname "$AOL_DATA")
+elif [ -n "${AOL_DATA_DIR:-}" ]; then
+  DATA_DIR="$AOL_DATA_DIR"
+else
+  DATA_DIR="data"
+fi
+
 ROOT="$DATA_DIR/buddy"
 STATUS="$ROOT/status.json"
+LOCK="$ROOT/setup.lock"
 LLAMA_TAG="b13837"
 MODEL_FILE="qwen2.5-1.5b-instruct-q4_k_m.gguf"
-MODEL_URL="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/${MODEL_FILE}"
+MODEL_REV="91cad51170dc346986eccefdc2dd33a9da36ead9"
+MODEL_URL="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/${MODEL_REV}/${MODEL_FILE}"
 MODEL_SHA="6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
 MODEL_BYTES=1117320736
 
@@ -51,6 +62,41 @@ file_size() {
   fi
 }
 
+resolve_link() {
+  link="$1"
+  hops=0
+  while [ -L "$link" ]; do
+    hops=$((hops + 1))
+    if [ "$hops" -gt 20 ]; then
+      fail "Could not resolve a runtime library link."
+    fi
+    target=$(readlink "$link")
+    case "$target" in
+      /*) link="$target" ;;
+      *) link="$(dirname "$link")/$target" ;;
+    esac
+  done
+  printf '%s\n' "$link"
+}
+
+unlock() {
+  rm -rf "$LOCK"
+}
+
+if ! mkdir "$LOCK" 2>/dev/null; then
+  if [ -f "$LOCK/pid" ]; then
+    old=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+      echo "CyberPal98 setup is already running." >&2
+      exit 1
+    fi
+  fi
+  rm -rf "$LOCK"
+  mkdir "$LOCK" || fail "Could not start setup."
+fi
+echo $$ > "$LOCK/pid"
+trap unlock EXIT INT TERM
+
 download() {
   url="$1"
   dest="$2"
@@ -92,6 +138,7 @@ download() {
 need_cmd curl
 need_cmd tar
 need_cmd awk
+need_cmd readlink
 
 os=$(uname -s)
 arch=$(uname -m)
@@ -126,7 +173,7 @@ mkdir -p "$ROOT/llama"
 tar -xzf "$ROOT/tmp/$llama_file" -C "$ROOT/llama" --strip-components=1
 # Blood walks the project folder and refuses symbolic links, so keep real files.
 find "$ROOT/llama" -type l | while IFS= read -r link; do
-  target=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$link")
+  target=$(resolve_link "$link")
   rm -f "$link"
   cp "$target" "$link"
 done
