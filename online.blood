@@ -1,0 +1,449 @@
+namespace aol_blood.online
+
+// ---------------------------------------------------------------------------
+// Everything behind the sign-on screen: mail, buddies, chat, channels, keywords.
+// All people, headlines, prices and forecasts here are made up.
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq)
+pub struct Mail {
+    pub id: u64,
+    pub folder: str,
+    pub from: str,
+    pub to: str,
+    pub subject: str,
+    pub date: str,
+    pub body: str,
+    pub read: bool = false,
+}
+
+@derive(std.Json, std.Eq)
+pub struct State {
+    pub screen_name: str = "WikiWayne",
+    pub next_id: u64 = 100,
+    pub mail: Vec<Mail> = [],
+}
+
+@derive(std.Json)
+pub struct Buddy {
+    pub name: str,
+    pub group: str,
+    pub online: bool,
+    pub away: str = "",
+    pub profile: str = "",
+}
+
+@derive(std.Json)
+pub struct Buddies { pub buddies: Vec<Buddy> }
+
+@derive(std.Json)
+pub struct Line {
+    pub who: str,
+    pub text: str,
+    pub delay_ms: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct Lines { pub lines: Vec<Line> }
+
+@derive(std.Json)
+pub struct Room {
+    pub name: str,
+    pub people: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct Story {
+    pub head: str,
+    pub body: str,
+}
+
+@derive(std.Json)
+pub struct Channel {
+    pub id: str,
+    pub title: str,
+    pub color: str,
+    pub tagline: str,
+    pub links: Vec<str>,
+    pub stories: Vec<Story>,
+}
+
+@derive(std.Json)
+pub struct ChannelTab {
+    pub id: str,
+    pub title: str,
+    pub color: str,
+}
+
+@derive(std.Json)
+pub struct ChannelTabs { pub channels: Vec<ChannelTab> }
+
+/// Where a keyword leads: `kind` is a window, `arg` is what to show in it.
+@derive(std.Json, std.Eq)
+pub struct Destination {
+    pub kind: str,
+    pub arg: str = "",
+}
+
+// ---------------------------------------------------------------------------
+// Screen names and text
+// ---------------------------------------------------------------------------
+
+/// 3 to 16 letters, digits or spaces, starting with a letter.
+pub fn valid_screen_name(name: str) -> bool {
+    if name.len() < 3 || name.len() > 16 { return false }
+    for i in 0..name.len() {
+        let c: u8 = name.byte(i)
+        let letter: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let other: bool = (c >= '0' && c <= '9') || c == ' '
+        if !letter && (i == 0 || !other) { return false }
+    }
+    true
+}
+
+/// Screen names ignore case and spaces: "Wiki Wayne" is "wikiwayne".
+pub fn fold_name(name: str) -> str {
+    std.text.ascii_lower_str(name).replace(" ", "")
+}
+
+fn hash_text(text: str) -> u64 {
+    let h: u64 = 5381
+    for i in 0..text.len() { h = (h * 33 + text.byte(i).to_u64()) % 1_000_000_007 }
+    h
+}
+
+fn pick(options: Vec<str>, seed: u64) -> str {
+    options.get_cloned(seed % options.len()) ?? ""
+}
+
+/// Lowercase letters and digits with single spaces, padded, so " asl " matches a word.
+fn words(text: str) -> str {
+    let low: str = std.text.ascii_lower_str(text)
+    let out: str = " "
+    for i in 0..low.len() {
+        let c: u8 = low.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            out.push(low[i..i + 1])
+        } else if c != '\'' && c != '/' && !out.ends_with(" ") {
+            out.push(" ")
+        }
+    }
+    if !out.ends_with(" ") { out.push(" ") }
+    out
+}
+
+fn has(text: str, options: Vec<str>) -> bool {
+    for o in options {
+        if text.contains(" $o ") { return true }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Mail
+// ---------------------------------------------------------------------------
+
+pub fn first_state() -> State {
+    let me: str = "WikiWayne"
+    State {
+        screen_name: me.clone(),
+        next_id: 100,
+        mail: [
+            Mail { id: 1, folder: "inbox", from: "Member Services", to: me.clone(), subject: "Welcome to America Online!", date: "3/14/98", body: "Welcome aboard!\n\nYou are now connected to the most talked-about place in cyberspace. Here are three things to try first:\n\n  1.  Click PEOPLE and drop in on Town Square.\n  2.  Press Ctrl+K and type a keyword, like GAMES or WEATHER.\n  3.  Double-click a name in your Buddy List to say hello.\n\nRemember: our staff will NEVER ask for your password.\n\nSee you online,\nMember Services" },
+            Mail { id: 2, folder: "inbox", from: "SkaterDude82", to: me.clone(), subject: "Fwd: Fwd: Fwd: FWD: do NOT break the chain!!", date: "3/14/98", body: ">>>> THIS IS NOT A JOKE!!!!\n>>>>\n>>> Send this to 10 people in the next 10 minutes and your\n>>> crush will IM you tonite.\n>>\n>> A kid in Ohio broke the chain and his modem has been\n>> BUSY ever since.\n\ni sent it to 40 ppl just in case lol\n\n-=SkAtEr=-" },
+            Mail { id: 3, folder: "inbox", from: "MomOfThree61", to: me.clone(), subject: "GET OFF THE PHONE", date: "3/13/98", body: "Honey,\n\nI have been trying to call the house for TWO HOURS and it is busy. I had to come to the library to send you this electronic mail.\n\nPlease sign off. Your grandmother is trying to get through.\n\nLove,\nMom\n\nP.S. How do I turn off the capital letters" },
+            Mail { id: 4, folder: "inbox", from: "xXAngelBabyXx", to: me.clone(), subject: "new pics!! (56k warning)", date: "3/12/98", body: "heyyy ~*~\n\nput my new pics on my homepage. theres 4 of them so it might take like 20 min\n\nsign my guestbook or else!!!  :-P\n\n~*~ AnGeL ~*~" },
+        ],
+    }
+}
+
+pub fn find_mail(st: State, id: u64) -> Option<u64> {
+    for i in 0..st.mail.len() {
+        if st.mail[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn add_mail(mut st: State, folder: str, from: str, to: str, subject: str, date: str, body: str) {
+    let id: u64 = st.next_id
+    st.next_id = id + 1
+    // Index 0 always exists, so this cannot fail.
+    let _ = try st.mail.insert(0, Mail {
+        id: id,
+        folder: folder.clone(),
+        from: from.clone(),
+        to: to.clone(),
+        subject: subject.clone(),
+        date: date.clone(),
+        body: body.clone(),
+        read: folder == "sent",
+    })
+}
+
+/// Files a sent message, then either a buddy answers or it bounces.
+pub fn send_mail(mut st: State, to: str, subject: str, body: str, date: str) {
+    let me: str = st.screen_name.clone()
+    let subj: str = if subject.trim().is_empty() { "(no subject)" } else { subject.trim() }
+    add_mail(mut st, "sent", me, to, subj, date, body)
+    let target: str = fold_name(to)
+    if target == fold_name(me) {
+        add_mail(mut st, "inbox", me, me, subj, date, body)
+        return
+    }
+    for b in buddies() {
+        if fold_name(b.name) == target {
+            let answer: str = reply_text(b.name, body)
+            let text: str = "$answer\n\n----- Original Message -----\n> $body"
+            add_mail(mut st, "inbox", b.name, me, "Re: $subj", date, text)
+            return
+        }
+    }
+    let note: str = "The mail you sent could not be delivered to:\n\n     $to\n\nThat is not a known member. Check the spelling of the screen name and try again."
+    add_mail(mut st, "inbox", "Mail Delivery", me, "Returned mail: User unknown", date, note)
+}
+
+// ---------------------------------------------------------------------------
+// Buddies
+// ---------------------------------------------------------------------------
+
+pub fn buddies() -> Vec<Buddy> {
+    [
+        Buddy { name: "SkaterDude82", group: "Buddies", online: true, profile: "Location: the halfpipe\nHobbies: sk8ing, N64, burning CDs\nQuote: \"if at first u dont succeed, blame lag\"" },
+        Buddy { name: "xXAngelBabyXx", group: "Buddies", online: true, profile: "Location: ~*~in ur dreams~*~\nHobbies: boy bands, glitter pens, my homepage!!\nQuote: \"dance like no1 is watching\"" },
+        Buddy { name: "Neo2Matrix", group: "Buddies", online: true, profile: "Location: unknown\nComputer: Pentium II 300, 64 MB RAM\nQuote: \"There is no carrier.\"" },
+        Buddy { name: "PizzaGuy1977", group: "Buddies", online: false, profile: "Location: New Jersey\nHobbies: pizza\nOccupation: pizza" },
+        Buddy { name: "MomOfThree61", group: "Family", online: true, profile: "Location: The kitchen\nHobbies: Beanie collecting, crafts\nQuote: \"HOW DO I TURN OFF CAPS\"" },
+        Buddy { name: "UncleRon1950", group: "Family", online: false, profile: "Location: Tampa\nHobbies: fishing, forwarding jokes" },
+        Buddy { name: "TPSReports99", group: "Co-Workers", online: true, away: "I am away from my computer right now. Did you get the memo?", profile: "Occupation: Middle management\nQuote: \"If you could go ahead and do that, that'd be great.\"" },
+    ]
+}
+
+pub fn is_buddy(name: str) -> bool {
+    for b in buddies() {
+        if fold_name(b.name) == fold_name(name) { return true }
+    }
+    false
+}
+
+/// What a buddy says back. The same words always get the same answer.
+pub fn reply_text(who: str, text: str) -> str {
+    let w: str = words(text)
+    let seed: u64 = hash_text(text) + text.len()
+    let name: str = fold_name(who)
+    if name == "tpsreports99" {
+        return "Auto response from TPSReports99: I am away from my computer right now. Did you get the memo?"
+    }
+    if name == "momofthree61" {
+        if has(w, ["hi", "hello", "hey", "mom"]) { return "HELLO SWEETIE. IS THIS THE INSTANT MESSAGE" }
+        if has(w, ["phone", "call", "busy", "line"]) { return "I NEED THE PHONE IN FIVE MINUTES. I MEAN IT" }
+        if has(w, ["food", "dinner", "hungry", "pizza"]) { return "THERE IS MEATLOAF IN THE FRIDGE" }
+        if has(w, ["caps", "yelling", "shouting"]) { return "I AM NOT YELLING. THE LETTERS ARE JUST LIKE THIS" }
+        if has(w, ["bye", "gtg", "brb", "later"]) { return "OK LOVE YOU. WEAR A JACKET" }
+        return pick(["DID YOU FINISH YOUR HOMEWORK", "WHO ARE YOU TALKING TO ON HERE", "HOW DO I PRINT THIS", "THAT IS NICE DEAR. PLEASE GET OFF THE PHONE"], seed)
+    }
+    if name == "xxangelbabyxx" {
+        if has(w, ["asl", "age"]) { return "17/f/cali  u??" }
+        if has(w, ["hi", "hello", "hey", "sup", "yo"]) { return "heyyyy!! ~*~ wuz up ~*~" }
+        if has(w, ["homepage", "page", "guestbook", "website"]) { return "omg did u sign my guestbook yet?? it has a hit counter now!!" }
+        if has(w, ["music", "song", "band", "mp3"]) { return "im downloading a song rite now!! only 2 hrs 14 min left  :-D" }
+        if has(w, ["bye", "gtg", "later", "brb"]) { return "ttyl!! xoxo  <3" }
+        return pick(["lol ur so funny", "omg no way!!!", "brb my sis needs the phone", "hehe  :-P", "ROFL!!! thats going in my away msg"], seed)
+    }
+    if name == "neo2matrix" {
+        if has(w, ["hi", "hello", "hey", "sup", "yo"]) { return "you took the blue pill today, i see." }
+        if has(w, ["modem", "56k", "speed", "slow", "lag"]) { return "28.8 is a state of mind. also add S11=50 to your init string, it dials faster" }
+        if has(w, ["computer", "pc", "ram", "windows"]) { return "just overclocked to 338 MHz. the case is off and theres a desk fan pointed at it" }
+        if has(w, ["y2k", "2000"]) { return "i have 40 gallons of water and a printout of the internet. ready." }
+        if has(w, ["blood"]) { return "a language with ownership and no garbage collector? in 1998? show me the source" }
+        if has(w, ["bye", "gtg", "later", "brb"]) { return "NO CARRIER" }
+        return pick(["follow the white rabbit", "do you ever feel like youre still connected after you hang up?", "hold on, defragging", "interesting. my logs say otherwise"], seed)
+    }
+    if name == "skaterdude82" {
+        if has(w, ["asl", "age"]) { return "16/m/the halfpipe" }
+        if has(w, ["hi", "hello", "hey", "sup", "yo"]) { return "yo wassup" }
+        if has(w, ["game", "games", "n64", "play"]) { return "dude come over, 4 player split screen. no screen peeking tho" }
+        if has(w, ["skate", "sk8", "board"]) { return "landed a kickflip today. nobody saw it but i DID" }
+        if has(w, ["bye", "gtg", "later", "brb"]) { return "l8r sk8r" }
+        return pick(["lol", "sweeeet", "dude no way", "k hang on my mom picked up the ph", "did u forward that chain letter?? im serious"], seed)
+    }
+    pick(["Hey, just got your note!", "Ha! Talk soon.", "Sorry, just signed on. Will write more later."], seed)
+}
+
+/// Nobody types instantly. Longer answers take longer.
+pub fn typing_ms(text: str) -> u64 {
+    let raw: u64 = 900 + text.len() * 38
+    if raw > 3800 { 3800 } else { raw }
+}
+
+pub fn im_replies(to: str, text: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for b in buddies() {
+        if fold_name(b.name) != fold_name(to) || !b.online { continue }
+        let body: str = reply_text(b.name, text)
+        let wait: u64 = if b.away.is_empty() { typing_ms(body) } else { 400 }
+        out.push(Line { who: b.name.clone(), text: body, delay_ms: wait })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Chat
+// ---------------------------------------------------------------------------
+
+pub fn room() -> Room {
+    Room {
+        name: "Town Square - Lobby 42",
+        people: ["CoolCat4U", "Beanie Queen", "SurferJoe99", "GrungeKid94", "LadyHawk62", "RedSoxFan04", "StarGazer7", "OnlineHost"],
+    }
+}
+
+/// Background chatter, looping forever.
+pub fn chatter(n: u64) -> Line {
+    let script: Vec<(str, str)> = [
+        ("CoolCat4U", "hey room!!!"),
+        ("Beanie Queen", "anyone here trade beanies? have 2 extra bears, tags protected"),
+        ("SurferJoe99", "a/s/l everyone?"),
+        ("GrungeKid94", "38/m/basement"),
+        ("LadyHawk62", "{{{{{ CoolCat }}}}}"),
+        ("CoolCat4U", "awww hi LadyHawk!  :-)"),
+        ("RedSoxFan04", "this is our year. im telling you"),
+        ("StarGazer7", "you say that every year lol"),
+        ("SurferJoe99", "anyone else keep getting kicked off tonite?"),
+        ("GrungeKid94", "its call waiting. dial *70 first"),
+        ("SurferJoe99", "ur a genius"),
+        ("Beanie Queen", "these bears are going to pay for college"),
+        ("StarGazer7", "brb the dog is on the keyboard"),
+        ("LadyHawk62", "how do you make the letters purple"),
+        ("RedSoxFan04", "PRESS 1 IF YOU LOVE THE SOX"),
+        ("GrungeKid94", "2"),
+        ("CoolCat4U", "LOL"),
+        ("StarGazer7", "back. he typed a better sentence than me"),
+    ]
+    let i: u64 = n % script.len()
+    let (who, text) = script[i].clone()
+    Line { who: who, text: text, delay_ms: 0 }
+}
+
+pub fn chat_replies(me: str, text: str) -> Vec<Line> {
+    let w: str = words(text)
+    let seed: u64 = hash_text(text)
+    let out: Vec<Line> = []
+    if has(w, ["hi", "hello", "hey", "sup", "yo"]) {
+        out.push(Line { who: "CoolCat4U", text: "hiya $me!  welcome 2 the room", delay_ms: 1300 })
+        out.push(Line { who: "LadyHawk62", text: "{{{{{ $me }}}}}", delay_ms: 2600 })
+    } else if has(w, ["asl"]) {
+        out.push(Line { who: "SurferJoe99", text: "22/m/san diego", delay_ms: 1200 })
+        out.push(Line { who: "Beanie Queen", text: "a lady never tells", delay_ms: 2700 })
+    } else if has(w, ["beanie", "beanies", "bear"]) {
+        out.push(Line { who: "Beanie Queen", text: "IM ME. serious traders only", delay_ms: 1200 })
+    } else if has(w, ["sox", "baseball", "yankees"]) {
+        out.push(Line { who: "RedSoxFan04", text: "$me gets it!!! THIS IS THE YEAR", delay_ms: 1300 })
+    } else if has(w, ["blood"]) {
+        out.push(Line { who: "GrungeKid94", text: "blood? like the band?", delay_ms: 1200 })
+        out.push(Line { who: "StarGazer7", text: "no its what this whole place is written in", delay_ms: 2900 })
+    } else if has(w, ["bye", "gtg", "brb", "later"]) {
+        out.push(Line { who: "CoolCat4U", text: "cya $me!!", delay_ms: 1100 })
+    } else {
+        let who: str = pick(["CoolCat4U", "SurferJoe99", "GrungeKid94", "StarGazer7", "LadyHawk62"], seed)
+        let line: str = pick(["LOL $me", "so true", "what $me said", "rofl", "haha good one", "r u typing from work??"], seed / 7)
+        out.push(Line { who: who, text: line, delay_ms: 1500 })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Channels
+// ---------------------------------------------------------------------------
+
+pub fn channels() -> Vec<Channel> {
+    [
+        Channel { id: "today", title: "AOL Today", color: "#1b4fa0", tagline: "What's happening right now", links: ["Horoscopes", "Lottery", "Joke of the Day", "Soap Summaries"], stories: [
+            Story { head: "Is your VCR ready for the year 2000?", body: "Experts agree on one thing: if it is already blinking 12:00, it will still be blinking 12:00. Your worries are over." },
+            Story { head: "Poll: How many hours a day do you tie up the phone?", body: "Under 1 hour: 4%\n1 to 3 hours: 21%\nUntil somebody picks up the kitchen extension: 75%" },
+            Story { head: "Tip: Disable call waiting before you dial", body: "Click SETUP on the sign-on screen and add *70 so an incoming call will not knock you offline." },
+        ] },
+        Channel { id: "news", title: "News", color: "#8c1c1c", tagline: "Headlines, delivered at 28.8", links: ["U.S. & World", "Business", "Politics", "Newsstand"], stories: [
+            Story { head: "Local man reaches end of World Wide Web", body: "\"It was mostly guestbooks,\" he reported. He plans to start again from the beginning this weekend." },
+            Story { head: "Free trial disks now outnumber residents of Ohio", body: "Residents are turning them into coasters, wind chimes and, in one case, a very reflective canoe." },
+            Story { head: "Study: 90% of e-mail is worth reading", body: "Researchers predict the figure will only go up as more people get online." },
+        ] },
+        Channel { id: "sports", title: "Sports", color: "#0f6b38", tagline: "Scores, stats and trash talk", links: ["Scoreboard", "Baseball", "Basketball", "Fantasy Leagues"], stories: [
+            Story { head: "Bowling league final goes to tenth frame", body: "The Gutter Gang beat the Split Personalities 612 to 611. The shoes have been returned." },
+            Story { head: "Fantasy baseball: draft by e-mail", body: "Picks are due by Friday. If your line is busy, your brother picks for you." },
+        ] },
+        Channel { id: "entertainment", title: "Entertainment", color: "#7a2a86", tagline: "Movies, music, TV and gossip", links: ["Movies", "Music", "Television", "Celebrity Chat"], stories: [
+            Story { head: "Movie trailer: only 3 hours to download", body: "The clip is 160 pixels wide and 90 seconds long. Start it before bed and make some popcorn in the morning." },
+            Story { head: "How to make the perfect mix CD", body: "Close every program. Do not touch the mouse. Do not walk near the desk. Do not breathe at 98%." },
+        ] },
+        Channel { id: "games", title: "Games", color: "#c25a00", tagline: "Play now, homework later", links: ["Trivia", "Card Games", "Strategy", "Game Shows"], stories: [
+            Story { head: "Tonight: Trivia in the People Connection", body: "Bring your fastest typing fingers. The host reads a question and the first correct answer scrolls off the screen." },
+            Story { head: "Cheat corner", body: "Blow on the cartridge. If that does not work, blow on it again, but with confidence." },
+        ] },
+        Channel { id: "computing", title: "Computing", color: "#245a78", tagline: "Bits, bytes and beige boxes", links: ["Download Center", "Hardware", "Help Desk", "Web Publishing"], stories: [
+            Story { head: "How much RAM is enough?", body: "With 32 megabytes you will never need to upgrade again." },
+            Story { head: "Build your first home page", body: "You need three things: a tiled background, an UNDER CONSTRUCTION sign, and a hit counter that starts at 4,000." },
+            Story { head: "New language spotted: Blood", body: "It compiles to a native binary, checks ownership and has no garbage collector. This service, including the modem you just heard, is written in it." },
+        ] },
+        Channel { id: "finance", title: "Personal Finance", color: "#2d6a2d", tagline: "Your money, online", links: ["Quotes", "Portfolio", "Mutual Funds", "Tax Help"], stories: [
+            Story { head: "Should you invest in this Internet thing?", body: "Our columnist put his savings into a company that mails out pet food. He will report back." },
+        ] },
+        Channel { id: "travel", title: "Travel", color: "#0a7a8c", tagline: "Go places. Print the directions first.", links: ["Destinations", "Bargains", "Maps", "Weather"], stories: [
+            Story { head: "Print your driving directions", body: "All eleven pages. Give them to the passenger. Miss the first turn anyway." },
+        ] },
+        Channel { id: "kids", title: "Kids Only", color: "#d42a6a", tagline: "No grown-ups allowed", links: ["Homework Help", "Cartoons", "Clubs", "Shows & Stars"], stories: [
+            Story { head: "Name your virtual pet", body: "Feed it, clean up after it, and do not leave it with your dad during school." },
+        ] },
+        Channel { id: "shopping", title: "Shopping", color: "#a8780a", tagline: "The mall that never closes", links: ["Classifieds", "Gift Ideas", "Auctions", "Computers"], stories: [
+            Story { head: "Deal of the day: 56K modem", body: "Twice as fast as the one you have, on a line that will not go that fast. Ribbon cable not included." },
+        ] },
+    ]
+}
+
+pub fn channel_tabs() -> Vec<ChannelTab> {
+    [ChannelTab { id: c.id.clone(), title: c.title.clone(), color: c.color.clone() } for c in channels()]
+}
+
+pub fn find_channel(id: str) -> Option<Channel> {
+    for c in channels() {
+        if c.id == id { return .Some(c.clone()) }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Keywords
+// ---------------------------------------------------------------------------
+
+pub fn keyword(raw: str) -> Destination {
+    let text: str = raw.trim()
+    let k: str = fold_name(text)
+    if k.is_empty() { return Destination { kind: "none" } }
+    if k.starts_with("http://") || k.starts_with("https://") || k.starts_with("www.") || k.ends_with(".com") || k.ends_with(".org") || k.ends_with(".net") {
+        return Destination { kind: "web", arg: text.clone() }
+    }
+    let kind: str = match k {
+        "mail" | "email" | "mailbox" | "readmail" => "mail",
+        "write" | "compose" => "write",
+        "im" | "instantmessage" => "im",
+        "buddy" | "buddies" | "buddylist" | "bl" => "buddies",
+        "chat" | "people" | "peopleconnection" | "townsquare" | "pc" => "chat",
+        "welcome" | "home" => "welcome",
+        "channels" => "channels",
+        "weather" => "weather",
+        "quotes" | "stocks" | "portfolio" => "quotes",
+        "download" | "downloads" | "downloadcenter" | "myfiles" => "download",
+        "web" | "internet" | "www" => "web",
+        "help" | "keyword" | "keywords" => "help",
+        "modem" | "dial" | "blood" => "modem",
+        "goodbye" | "signoff" | "bye" => "signoff",
+        _ => "",
+    }
+    if !kind.is_empty() { return Destination { kind: kind } }
+    for c in channels() {
+        if c.id == k || fold_name(c.title) == k { return Destination { kind: "channel", arg: c.id.clone() } }
+        for l in c.links {
+            if fold_name(l) == k { return Destination { kind: "channel", arg: c.id.clone() } }
+        }
+    }
+    Destination { kind: "none", arg: text.clone() }
+}

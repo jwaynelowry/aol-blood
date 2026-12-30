@@ -1,0 +1,438 @@
+namespace aol_blood.modem
+
+// ---------------------------------------------------------------------------
+// A dial-up modem call, synthesized from scratch. No recordings.
+//
+// The order follows a real V.34 call: off hook, dial tone, touch tones,
+// ringback, V.8bis, V.21 menu exchange, 2100 Hz answer tone with phase
+// reversals, INFO exchange, line probe, then scrambled training noise.
+// Every sound also leaves a Mark so the sign-on screen can follow the audio.
+// ---------------------------------------------------------------------------
+
+pub const RATE: u32 = 16000
+const RATE_F: f64 = 16000.0
+
+@derive(std.Json, std.Eq)
+pub struct Mark {
+    pub name: str,
+    pub stage: u64,
+    pub at_ms: u64,
+}
+
+@derive(std.Json)
+pub struct Plan {
+    pub number: str,
+    pub speed: u64,
+    pub length_ms: u64,
+    pub marks: Vec<Mark>,
+}
+
+pub struct Call {
+    pub plan: Plan,
+    pub samples: Vec<f64>,
+}
+
+fn frames(secs: f64) -> u64 { (secs * RATE_F).to_u64() }
+
+fn next_rand(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    state >> 33
+}
+
+fn noise(mut state: u64) -> f64 {
+    (next_rand(mut state) % 20001).to_f64() / 10000.0 - 1.0
+}
+
+/// A 5 ms fade at both ends keeps tones from clicking.
+fn edge(i: u64, n: u64) -> f64 {
+    let fade: u64 = 80
+    let left: u64 = if i < n - i { i } else { n - i }
+    if left >= fade { 1.0 } else { left.to_f64() / fade.to_f64() }
+}
+
+fn mix(mut out: Vec<f64>, k: u64, x: f64) {
+    if k < out.len() { out[k] = out[k] + x }
+}
+
+/// One or two steady tones. Pass 0 for `f2` to get a single tone.
+pub fn tone(mut out: Vec<f64>, at: f64, secs: f64, f1: f64, f2: f64, amp: f64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(secs)
+    for i in 0..n {
+        let t: f64 = i.to_f64() / RATE_F
+        let s: f64 = std.f64.sin(std.f64.TAU * f1 * t)
+        if f2 > 0.0 { s = s + std.f64.sin(std.f64.TAU * f2 * t) }
+        mix(mut out, start + i, s * amp * edge(i, n))
+    }
+}
+
+/// V.21 style frequency-shift keying at 300 baud: the warbling "bee-doo-bee".
+fn fsk(mut out: Vec<f64>, at: f64, secs: f64, mark: f64, space: f64, amp: f64, seed: u64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(secs)
+    let per_bit: u64 = 53
+    let phase: f64 = 0.0
+    let state: u64 = seed
+    let bit: bool = true
+    for i in 0..n {
+        if i % per_bit == 0 { bit = next_rand(mut state) % 2 == 0 }
+        let f: f64 = if bit { mark } else { space }
+        phase = std.f64.fract(phase + f / RATE_F)
+        mix(mut out, start + i, std.f64.sin(std.f64.TAU * phase) * amp * edge(i, n))
+    }
+}
+
+/// ANSam: 2100 Hz, wobbling at 15 Hz, flipping phase every 450 ms.
+fn answer_tone(mut out: Vec<f64>, at: f64, secs: f64, amp: f64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(secs)
+    let flip: u64 = frames(0.45)
+    for i in 0..n {
+        let t: f64 = i.to_f64() / RATE_F
+        let sign: f64 = if (i / flip) % 2 == 0 { 1.0 } else { -1.0 }
+        let am: f64 = 1.0 + 0.2 * std.f64.sin(std.f64.TAU * 15.0 * t)
+        mix(mut out, start + i, std.f64.sin(std.f64.TAU * 2100.0 * t) * am * sign * amp * edge(i, n))
+    }
+}
+
+/// Differential phase keying at 600 baud, used for the INFO exchange.
+fn dpsk(mut out: Vec<f64>, at: f64, secs: f64, carrier: f64, amp: f64, seed: u64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(secs)
+    let per_symbol: u64 = 27
+    let state: u64 = seed
+    let sign: f64 = 1.0
+    let level: f64 = 1.0
+    for i in 0..n {
+        if i % per_symbol == 0 && next_rand(mut state) % 2 == 0 { sign = -sign }
+        level = level + (sign - level) * 0.35
+        let t: f64 = i.to_f64() / RATE_F
+        mix(mut out, start + i, std.f64.sin(std.f64.TAU * carrier * t) * level * amp * edge(i, n))
+    }
+}
+
+/// Line probing: every multiple of 150 Hz at once, which gives the metallic "bong".
+fn probe(mut out: Vec<f64>, at: f64, secs: f64, amp: f64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(secs)
+    for h in 1..26 {
+        let k: u64 = h
+        // V.34 leaves these four tones out of the comb.
+        if k == 6 || k == 8 || k == 12 || k == 16 { continue }
+        let f: f64 = k.to_f64() * 150.0
+        let offset: f64 = (k * k % 7).to_f64() / 7.0
+        for i in 0..n {
+            let t: f64 = i.to_f64() / RATE_F
+            mix(mut out, start + i, std.f64.sin(std.f64.TAU * (f * t + offset)) * amp * edge(i, n))
+        }
+    }
+}
+
+/// Scrambled QAM symbols on a carrier: the "kshhhhh". `levels` of 1 gives the
+/// buzzier four-point training signal, larger values sound closer to white noise.
+fn scrambled(mut out: Vec<f64>, at: f64, secs: f64, carrier: f64, baud: f64, levels: u64, amp: f64, seed: u64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(secs)
+    let state: u64 = seed
+    let points: u64 = levels * 2
+    let scale: f64 = 1.0 / (points.to_f64() - 0.5)
+    let clock: f64 = 1.0
+    let i0: f64 = 0.0
+    let q0: f64 = 0.0
+    let i1: f64 = 0.0
+    let q1: f64 = 0.0
+    for i in 0..n {
+        clock = clock + baud / RATE_F
+        if clock >= 1.0 {
+            clock = clock - 1.0
+            i0 = i1
+            q0 = q1
+            i1 = ((next_rand(mut state) % points) * 2).to_f64() - points.to_f64() + 1.0
+            q1 = ((next_rand(mut state) % points) * 2).to_f64() - points.to_f64() + 1.0
+        }
+        let w: f64 = 0.5 - 0.5 * std.f64.cos(std.f64.PI * clock)
+        let re: f64 = i0 + (i1 - i0) * w
+        let im: f64 = q0 + (q1 - q0) * w
+        let p: f64 = std.f64.TAU * carrier * i.to_f64() / RATE_F
+        let s: f64 = (re * std.f64.cos(p) - im * std.f64.sin(p)) * scale
+        mix(mut out, start + i, s * amp * edge(i, n))
+    }
+}
+
+/// The S signal: two alternating symbols, heard as a short buzzing chord.
+fn s_signal(mut out: Vec<f64>, at: f64, secs: f64, carrier: f64, baud: f64, amp: f64) {
+    tone(mut out, at, secs, carrier - baud / 2.0, carrier + baud / 2.0, amp * 0.7)
+    tone(mut out, at, secs, carrier, 0.0, amp * 0.8)
+}
+
+fn relay_click(mut out: Vec<f64>, at: f64, amp: f64, seed: u64) {
+    let start: u64 = frames(at)
+    let state: u64 = seed
+    for i in 0..frames(0.03) {
+        let decay: f64 = std.f64.exp(-i.to_f64() / 60.0)
+        mix(mut out, start + i, noise(mut state) * decay * amp)
+    }
+}
+
+fn hiss(mut out: Vec<f64>, at: f64, secs: f64, amp: f64, seed: u64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(secs)
+    let state: u64 = seed
+    for i in 0..n { mix(mut out, start + i, noise(mut state) * amp * edge(i, n)) }
+}
+
+/// Row and column frequencies for a touch-tone digit.
+pub fn dtmf(digit: u8) -> (f64, f64) {
+    match digit {
+        '1' => (697.0, 1209.0),
+        '2' => (697.0, 1336.0),
+        '3' => (697.0, 1477.0),
+        '4' => (770.0, 1209.0),
+        '5' => (770.0, 1336.0),
+        '6' => (770.0, 1477.0),
+        '7' => (852.0, 1209.0),
+        '8' => (852.0, 1336.0),
+        '9' => (852.0, 1477.0),
+        _ => (941.0, 1336.0),
+    }
+}
+
+/// Keeps digits only, up to eleven. An empty result falls back to 555-2368.
+pub fn clean_number(raw: str) -> str {
+    let out: str = ""
+    for i in 0..raw.len() {
+        let c: u8 = raw.byte(i)
+        if c >= '0' && c <= '9' && out.len() < 11 { out.push(raw[i..i + 1]) }
+    }
+    if out.is_empty() { "5552368" } else { out }
+}
+
+pub fn clean_speed(raw: u64) -> u64 {
+    if raw == 14400 || raw == 28800 || raw == 33600 || raw == 56000 { raw } else { 28800 }
+}
+
+/// A telephone line passes roughly 300 to 3400 Hz. Two one-pole filters each way.
+fn phone_band(mut out: Vec<f64>) {
+    let low_a: f64 = 0.0
+    let low_b: f64 = 0.0
+    let dc_a: f64 = 0.0
+    let dc_b: f64 = 0.0
+    for i in 0..out.len() {
+        low_a = low_a + (out[i] - low_a) * 0.80
+        low_b = low_b + (low_a - low_b) * 0.80
+        dc_a = dc_a + (low_b - dc_a) * 0.075
+        let h: f64 = low_b - dc_a
+        dc_b = dc_b + (h - dc_b) * 0.075
+        out[i] = std.f64.tanh((h - dc_b) * 1.25) * 0.8
+    }
+}
+
+/// Lays the whole call out on a timeline. With `render` false only the marks are
+/// built, so /api/dial can answer without synthesizing anything.
+pub fn call(raw_number: str, raw_speed: u64, render: bool) -> Call {
+    let number: str = clean_number(raw_number)
+    let speed: u64 = clean_speed(raw_speed)
+    let marks: Vec<Mark> = []
+    let size: u64 = if render { frames(40.0) } else { 0 }
+    let out: Vec<f64> = Vec.filled(size, 0.0)
+    let t: f64 = 0.15
+
+    marks.push(at_mark("Off hook", 1, t))
+    if render { relay_click(mut out, t, 0.9, 11) }
+    t = t + 0.35
+
+    marks.push(at_mark("Dial tone", 1, t))
+    if render { tone(mut out, t, 1.25, 350.0, 440.0, 0.22) }
+    t = t + 1.33
+
+    marks.push(at_mark("Dialing", 1, t))
+    for i in 0..number.len() {
+        let (row, col) = dtmf(number.byte(i))
+        if render { tone(mut out, t, 0.095, row, col, 0.34) }
+        t = t + 0.165
+    }
+    t = t + 0.95
+
+    marks.push(at_mark("Ringing", 1, t))
+    if render { tone(mut out, t, 1.9, 440.0, 480.0, 0.2) }
+    t = t + 2.75
+
+    marks.push(at_mark("Answered", 2, t))
+    if render {
+        relay_click(mut out, t, 0.7, 23)
+        hiss(mut out, t, 0.6, 0.02, 29)
+    }
+    t = t + 0.55
+
+    marks.push(at_mark("V.8bis capabilities", 2, t))
+    if render {
+        tone(mut out, t, 0.4, 1375.0, 2002.0, 0.26)
+        tone(mut out, t + 0.4, 0.1, 400.0, 0.0, 0.3)
+        tone(mut out, t + 0.72, 0.34, 1529.0, 2225.0, 0.24)
+        tone(mut out, t + 1.06, 0.1, 1900.0, 0.0, 0.3)
+        fsk(mut out, t + 1.24, 0.42, 980.0, 1180.0, 0.36, 101)
+    }
+    t = t + 1.95
+
+    marks.push(at_mark("Answer tone", 2, t))
+    if render {
+        answer_tone(mut out, t, 3.0, 0.4)
+        fsk(mut out, t + 1.5, 1.5, 980.0, 1180.0, 0.22, 211)
+        fsk(mut out, t + 3.03, 0.75, 1650.0, 1850.0, 0.34, 307)
+        fsk(mut out, t + 3.2, 0.5, 980.0, 1180.0, 0.24, 401)
+    }
+    t = t + 3.9
+
+    marks.push(at_mark("INFO exchange", 2, t))
+    if render {
+        dpsk(mut out, t, 0.32, 1200.0, 0.34, 503)
+        dpsk(mut out, t + 0.1, 0.3, 2400.0, 0.3, 601)
+        tone(mut out, t + 0.42, 0.3, 1200.0, 2400.0, 0.26)
+        tone(mut out, t + 0.74, 0.16, 2400.0, 0.0, 0.34)
+    }
+    t = t + 0.94
+
+    marks.push(at_mark("Line probe", 2, t))
+    if render {
+        probe(mut out, t, 0.16, 0.13)
+        probe(mut out, t + 0.16, 0.62, 0.065)
+        tone(mut out, t + 0.8, 0.22, 1200.0, 0.0, 0.3)
+        dpsk(mut out, t + 1.04, 0.26, 2400.0, 0.32, 701)
+    }
+    t = t + 1.38
+
+    marks.push(at_mark("Equalizer training", 2, t))
+    let carrier: f64 = if speed <= 14400 { 1800.0 } else { 1829.0 }
+    let baud: f64 = if speed <= 14400 { 2400.0 } else { 3200.0 }
+    if render {
+        s_signal(mut out, t, 0.14, carrier, baud, 0.4)
+        scrambled(mut out, t + 0.16, 1.55, carrier, baud, 1, 0.5, 809)
+        s_signal(mut out, t + 1.78, 0.14, carrier, baud, 0.38)
+        scrambled(mut out, t + 1.94, 1.3, carrier + 130.0, baud, 1, 0.46, 907)
+    }
+    t = t + 3.3
+
+    if speed == 56000 {
+        // V.90 digital impairment learning: a quick two-pitch rasp.
+        marks.push(at_mark("V.90 impairment learning", 2, t))
+        if render {
+            for k in 0..9 {
+                let step: f64 = k.to_f64() * 0.13
+                let shift: f64 = if k % 2 == 0 { 0.0 } else { 420.0 }
+                tone(mut out, t + step, 0.12, 900.0 + shift, 1700.0 + shift, 0.24)
+                scrambled(mut out, t + step, 0.12, 1829.0, 3200.0, 2, 0.24, 1009 + k)
+            }
+        }
+        t = t + 1.22
+    }
+
+    marks.push(at_mark("Scrambled data", 3, t))
+    if render {
+        scrambled(mut out, t, 2.9, carrier, baud, 4, 0.52, 1103)
+        scrambled(mut out, t + 0.35, 2.55, carrier + 90.0, baud, 4, 0.36, 1201)
+    }
+    t = t + 2.9
+
+    // The modem turns its speaker off once the carrier is up.
+    marks.push(at_mark("Carrier detected", 3, t))
+    t = t + 0.25
+    if render {
+        hiss(mut out, 0.5, t - 0.75, 0.006, 1301)
+        out.truncate(frames(t))
+        phone_band(mut out)
+    }
+    Call {
+        plan: Plan { number: number, speed: speed, length_ms: ms(t), marks: marks },
+        samples: out,
+    }
+}
+
+fn ms(t: f64) -> u64 { (t * 1000.0).to_u64() }
+
+fn at_mark(name: str, stage: u64, t: f64) -> Mark {
+    Mark { name: name.clone(), stage: stage, at_ms: ms(t) }
+}
+
+pub fn wav(samples: Vec<f64>) -> Vec<u8> fails { audio.Error } {
+    let small: Vec<f32> = Vec.with_capacity<f32>(samples.len())
+    for x in samples { small.push(x.to_f32()) }
+    audio.encode_wav_mono_i16(small.view_of(), RATE)?
+}
+
+// ---------------------------------------------------------------------------
+// Program sounds
+// ---------------------------------------------------------------------------
+
+/// A decaying bell note.
+fn chime(mut out: Vec<f64>, at: f64, f: f64, amp: f64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(0.45)
+    for i in 0..n {
+        let t: f64 = i.to_f64() / RATE_F
+        let body: f64 = std.f64.sin(std.f64.TAU * f * t) + 0.35 * std.f64.sin(std.f64.TAU * f * 2.76 * t) * std.f64.exp(-t * 18.0)
+        mix(mut out, start + i, body * std.f64.exp(-t * 8.0) * amp * edge(i, n))
+    }
+}
+
+/// A hinge: stick-slip pulses whose rate drifts from `from_hz` to `to_hz`.
+fn creak(mut out: Vec<f64>, at: f64, secs: f64, from_hz: f64, to_hz: f64, seed: u64) {
+    let start: u64 = frames(at)
+    let n: u64 = frames(secs)
+    let state: u64 = seed
+    let phase: f64 = 0.0
+    let ring_t: f64 = 1.0
+    let jitter: f64 = 0.0
+    for i in 0..n {
+        let u: f64 = i.to_f64() / n.to_f64()
+        let f: f64 = (from_hz + (to_hz - from_hz) * u) * (1.0 + jitter * 0.25)
+        phase = phase + f / RATE_F
+        ring_t = ring_t + 1.0 / RATE_F
+        if phase >= 1.0 {
+            phase = phase - 1.0
+            ring_t = 0.0
+            jitter = noise(mut state)
+        }
+        let body: f64 = std.f64.sin(std.f64.TAU * 840.0 * ring_t) + 0.6 * std.f64.sin(std.f64.TAU * 1730.0 * ring_t)
+        let env: f64 = std.f64.sin(std.f64.PI * u)
+        mix(mut out, start + i, body * std.f64.exp(-ring_t * 170.0) * env * 0.4)
+    }
+}
+
+fn thump(mut out: Vec<f64>, at: f64, amp: f64, seed: u64) {
+    let start: u64 = frames(at)
+    let state: u64 = seed
+    let low: f64 = 0.0
+    for i in 0..frames(0.3) {
+        let t: f64 = i.to_f64() / RATE_F
+        low = low + (noise(mut state) - low) * 0.18
+        let s: f64 = low * 1.6 * std.f64.exp(-t * 26.0) + std.f64.sin(std.f64.TAU * 92.0 * t) * std.f64.exp(-t * 20.0)
+        mix(mut out, start + i, s * amp)
+    }
+}
+
+/// Returns `.None` for a name that is not a program sound.
+pub fn effect(name: str) -> Option<Vec<f64>> {
+    let out: Vec<f64> = Vec.filled(frames(1.1), 0.0)
+    match name {
+        "im" => {
+            chime(mut out, 0.0, 988.0, 0.4)
+            chime(mut out, 0.13, 1319.0, 0.4)
+        }
+        "send" => {
+            chime(mut out, 0.0, 1319.0, 0.3)
+        }
+        "door-open" => {
+            relay_click(mut out, 0.0, 0.5, 41)
+            creak(mut out, 0.06, 0.8, 34.0, 95.0, 43)
+        }
+        "door-close" => {
+            creak(mut out, 0.0, 0.4, 90.0, 45.0, 47)
+            thump(mut out, 0.45, 0.75, 53)
+        }
+        "error" => {
+            tone(mut out, 0.0, 0.18, 523.0, 659.0, 0.25)
+        }
+        _ => return .None,
+    }
+    .Some(out)
+}

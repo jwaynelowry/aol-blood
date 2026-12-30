@@ -1,0 +1,102 @@
+namespace aol_blood
+
+/// Strength of one frequency in a slice of the call (Goertzel).
+fn power(samples: Vec<f64>, at_ms: u64, len_ms: u64, hz: f64) -> f64 {
+    let start: u64 = at_ms * 16
+    let coeff: f64 = 2.0 * std.f64.cos(std.f64.TAU * hz / 16000.0)
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    for i in 0..len_ms * 16 {
+        let s: f64 = samples[start + i] + coeff * a - b
+        b = a
+        a = s
+    }
+    (a * a + b * b - coeff * a * b) / (len_ms * 16).to_f64()
+}
+
+fn mark_ms(plan: modem.Plan, name: str) -> u64 {
+    for m in plan.marks {
+        if m.name == name { return m.at_ms }
+    }
+    assert false
+    0
+}
+
+test "touch tones in the audio are the digits that were dialed" {
+    let c = modem.call("555-2368", 28800, true)
+    let start: u64 = mark_ms(c.plan, "Dialing")
+    let rows: Vec<f64> = [697.0, 770.0, 852.0, 941.0]
+    let cols: Vec<f64> = [1209.0, 1336.0, 1477.0]
+    let keys: str = "123456789*0#"
+    let heard: str = ""
+    for d in 0..7 {
+        let t: u64 = start + d * 165 + 15
+        let r: u64 = 0
+        let k: u64 = 0
+        for i in 0..4 { if power(c.samples, t, 65, rows[i]) > power(c.samples, t, 65, rows[r]) { r = i } }
+        for i in 0..3 { if power(c.samples, t, 65, cols[i]) > power(c.samples, t, 65, cols[k]) { k = i } }
+        heard.push(keys[r * 3 + k..r * 3 + k + 1])
+    }
+    assert heard == "5552368"
+}
+
+test "answer tone sits at 2100 Hz" {
+    let c = modem.call("5552368", 28800, true)
+    let t: u64 = mark_ms(c.plan, "Answer tone") + 100
+    assert power(c.samples, t, 300, 2100.0) > 50.0 * power(c.samples, t, 300, 1500.0)
+}
+
+test "the plan matches the rendered audio at every speed" {
+    for speed in [14400u64, 28800, 33600, 56000] {
+        let quick = modem.call("18005551212", speed, false)
+        let full = modem.call("18005551212", speed, true)
+        assert quick.plan.length_ms == full.plan.length_ms
+        assert quick.plan.marks == full.plan.marks
+        assert full.samples.len() / 16 == full.plan.length_ms
+        for i in 1..full.plan.marks.len() { assert full.plan.marks[i].at_ms > full.plan.marks[i - 1].at_ms }
+        for x in full.samples { assert x > -1.0 && x < 1.0 }
+    }
+}
+
+test "phone numbers and speeds are cleaned" {
+    assert modem.clean_number("(800) 555-1212") == "8005551212"
+    assert modem.clean_number("no digits") == "5552368"
+    assert modem.clean_number("123456789012345").len() == 11
+    assert modem.clean_speed(999) == 28800
+}
+
+test "screen names" {
+    assert online.valid_screen_name("WikiWayne")
+    assert online.valid_screen_name("Cool Cat 4U")
+    assert !online.valid_screen_name("ab")
+    assert !online.valid_screen_name("9lives")
+    assert !online.valid_screen_name("<script>")
+    assert !online.valid_screen_name("averyveryverylongname")
+}
+
+test "mail to a buddy is answered and mail to a stranger bounces" {
+    let st = online.first_state()
+    let before: u64 = st.mail.len()
+    online.send_mail(mut st, "neo2matrix", "hi", "hello there", "3/14/98")
+    assert st.mail.len() == before + 2
+    assert st.mail[0].from == "Neo2Matrix"
+    assert st.mail[0].subject == "Re: hi"
+    assert !st.mail[0].read
+    assert st.mail[1].folder == "sent"
+    online.send_mail(mut st, "Nobody Real", "", "x", "3/14/98")
+    assert st.mail[0].from == "Mail Delivery"
+    assert st.mail[1].subject == "(no subject)"
+}
+
+test "keywords" {
+    assert online.keyword("Read Mail").kind == "mail"
+    assert online.keyword(" GAMES ") == online.Destination { kind: "channel", arg: "games" }
+    assert online.keyword("personal finance").arg == "finance"
+    assert online.keyword("www.example.com").kind == "web"
+    assert online.keyword("zzyzx").kind == "none"
+}
+
+test "only listed assets are served" {
+    assert asset_type("app.js").is_some()
+    assert asset_type("../data/state.json").is_none()
+}

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>America Online</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 5L96 92H4z' fill='%230a3a8c'/%3E%3Ccircle cx='50' cy='62' r='20' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<div id="screen">
+  <div id="desktop"></div>
+  <main id="app" class="frame" aria-label="America Online">
+    <div class="titlebar"><span class="ticon" id="app-icon"></span><h1 id="app-title">America Online</h1>
+      <button class="cap" id="app-min" aria-label="Minimize"><i class="min"></i></button><button class="cap" id="app-close" aria-label="Close"><i class="x"></i></button></div>
+    <nav id="menubar" aria-label="Menu"></nav>
+    <div id="toolbar" role="toolbar" aria-label="Toolbar"></div>
+    <form id="navbar">
+      <button type="button" class="nav" id="nav-back" aria-label="Previous window">&#9668;</button><button type="button" class="nav" id="nav-next" aria-label="Next window">&#9658;</button><button type="button" class="nav" id="nav-stop" aria-label="Close window">&#10006;</button><button type="button" class="nav" id="nav-home" aria-label="Welcome window">&#8962;</button>
+      <button type="button" class="nav wide" id="nav-find">Find</button>
+      <input id="address" aria-label="Keyword or web address" autocomplete="off" placeholder="Type Keyword or Web Address here and click Go">
+      <button class="nav wide">Go</button><button type="button" class="nav wide" id="nav-keyword">Keyword</button>
+    </form>
+    <section id="mdi" aria-label="Workspace"></section>
+  </main>
+  <footer id="taskbar"><button id="start"><span></span><b>Start</b></button><button id="task"><span></span>America Online</button><div id="tray"><button id="mute" aria-label="Sound on or off"></button><time id="clock"></time></div></footer>
+  <div id="popup" role="menu" hidden></div>
+</div>
+<div id="off" hidden><p>It's now safe to turn off<br>your computer.</p></div>
+<script type="module" src="/assets/app.js"></script>
+</body>
+</html>
