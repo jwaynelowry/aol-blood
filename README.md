@@ -4,7 +4,9 @@ America Online, circa 1998, written in [Blood](https://github.com/anomalyco/bloo
 
 [![Welcome screen. Click to open the demo video.](docs/welcome.png)](docs/demo.mp4)
 
-**[Watch the demo video](docs/demo.mp4)** (88 seconds, with sound)
+**[Watch the demo video](docs/demo.mp4)** (87 seconds, with sound)
+
+A [bloodmaxxing.org](https://bloodmaxxing.org) original.
 
 ## The modem
 
