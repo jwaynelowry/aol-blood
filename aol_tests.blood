@@ -97,6 +97,6 @@ test "keywords" {
 }
 
 test "only listed assets are served" {
-    assert asset_type("app.js").is_some()
+    assert asset_type("aol.wasm").is_some()
     assert asset_type("../data/state.json").is_none()
 }

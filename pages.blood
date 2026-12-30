@@ -1,0 +1,541 @@
+namespace aol_blood.ui
+
+// Draws the App as HTML. Every value that is not markup goes through `esc`,
+// so nothing typed or received can turn into a tag.
+
+pub fn esc(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c == '&' || c == '<' || c == '>' || c == '"' || c == '\'' {
+            return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+        }
+    }
+    out.push(text)
+    out
+}
+
+/// A button that performs `action` when clicked. `extra` is trusted markup.
+fn button(action: str, label: str, extra: str) -> str {
+    "<button type='button' data-do='${esc(action)}' $extra>${esc(label)}</button>"
+}
+
+fn flag(on: bool, name: str) -> str { if on { name.clone() } else { "" } }
+fn icon(name: str) -> str { "<span>${aol_blood.icons.svg(name)}</span>" }
+
+/// A text input whose value lives in `App.fields`.
+fn input(a: App, id: str, label: str, extra: str) -> str {
+    "<input id='${esc(id)}' data-field aria-label='${esc(label)}' value='${esc(field(a, id))}' autocomplete='off' $extra>"
+}
+
+/// 28800 becomes "28,800".
+pub fn thousands(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest: u64 = n % 1000
+    let pad: str = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${n / 1000},$pad$rest"
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+// ---------------------------------------------------------------------------
+// Dates. It is always 1998 in here.
+// ---------------------------------------------------------------------------
+
+/// Month and day of a day count since 1970-01-01.
+pub fn month_day(days: i64) -> (i64, i64) {
+    let z: i64 = days + 719468
+    let doe: i64 = z % 146097
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp: i64 = (5 * doy + 2) / 153
+    (if mp < 10 { mp + 3 } else { mp - 9 }, doy - (153 * mp + 2) / 5 + 1)
+}
+
+pub fn short_date(now: i64) -> str {
+    let (m, d) = month_day(now / 86_400_000)
+    "$m/$d/98"
+}
+
+pub fn long_date(now: i64) -> str {
+    let (m, d) = month_day(now / 86_400_000)
+    let months: Vec<str> = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    let before: Vec<i64> = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    let names: Vec<str> = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"]
+    // January 1, 1998 was a Thursday.
+    let weekday: i64 = (before[(m - 1).to_u64()] + d - 1) % 7
+    "${names[weekday.to_u64()]}, ${months[(m - 1).to_u64()]} $d, 1998"
+}
+
+pub fn clock(now: i64) -> str {
+    let minutes: i64 = now / 60_000 % 1440
+    let h: i64 = minutes / 60
+    let half: str = if h < 12 { "AM" } else { "PM" }
+    let h12: i64 = if h % 12 == 0 { 12 } else { h % 12 }
+    "$h12:${two(minutes % 60)} $half"
+}
+
+// ---------------------------------------------------------------------------
+// The desktop, the frame around the workspace, and the menus
+// ---------------------------------------------------------------------------
+
+pub fn screen(a: App) -> str {
+    let z: f64 = zoom(a)
+    let out: str = "<div id='screen' style='width:${a.vw / z}px;height:${a.vh / z}px;transform:scale($z)'>"
+    out.push("<div id='desktop'>")
+    for (id, pic, label) in [("desk-pc", "computer", "My Computer"), ("desk-bin", "recycle", "Recycle Bin"), ("desk-aol", "logo", "America Online")] {
+        let open: str = if id == "desk-aol" { "app-show" } else { "" }
+        out.push("<button type='button' id='$id' data-double='$open'>${icon(pic)}$label</button>")
+    }
+    out.push("</div>")
+    out.push("<main id='app' class='frame' aria-label='America Online' ${flag(!a.shown, "hidden")}>")
+    let title: str = if a.online { "America Online" } else { "America Online - Offline" }
+    out.push("<div class='titlebar'><span class='ticon'>${aol_blood.icons.svg("logo")}</span><h1>$title</h1>")
+    out.push("<button type='button' class='cap' data-do='app-min' aria-label='Minimize'><i class='min'></i></button><button type='button' class='cap' data-do='app-close' aria-label='Close'><i class='x'></i></button></div>")
+    out.push(menu_bar(a))
+    out.push(toolbar(a))
+    out.push(nav_bar(a))
+    out.push("<section id='mdi' aria-label='Workspace'>")
+    let top: Option<u64> = front(a)
+    for i in 0..a.wins.len() { out.push(window(a, a.wins[i], top == .Some(i))) }
+    out.push("</section></main>")
+    out.push(task_bar(a))
+    if a.popup is .Some(p) { out.push(popup(a, p)) }
+    out.push("</div>")
+    if a.off { out.push("<div id='off' data-do='reload'><p>It's now safe to turn off<br>your computer.</p></div>") }
+    out
+}
+
+fn menu_open(a: App, name: str) -> bool { a.popup is .Some(p) && p.menu == name }
+
+fn menu_bar(a: App) -> str {
+    let out: str = "<nav id='menubar' aria-label='Menu'>"
+    for name in ["File", "Edit", "Window", "Sign Off", "Help"] {
+        let first: str = name[..1]
+        let rest: str = name[1..]
+        out.push("<button type='button' data-do='menu:$name' data-down='menu:$name' data-hover='menu:$name' class='${flag(menu_open(a, name), "on")}'><u>$first</u>$rest</button>")
+    }
+    out.push("</nav>")
+    out
+}
+
+fn toolbar(a: App) -> str {
+    let out: str = "<div id='toolbar' role='toolbar' aria-label='Toolbar'>"
+    for (pic, label, action) in [
+        ("read", "Read", "go:mail"), ("write", "Write", "go:write"), ("mailcenter", "Mail Center", "menu"), ("print", "Print", "print"), ("", "", ""),
+        ("files", "My Files", "menu"), ("myaol", "My AOL", "menu"), ("favorites", "Favorites", "menu"), ("", "", ""),
+        ("internet", "Internet", "menu"), ("channels", "Channels", "go:channels"), ("people", "People", "menu"), ("", "", ""),
+        ("quotes", "Quotes", "go:quotes"), ("perks", "Perks", "perks"), ("weather", "Weather", "go:weather"),
+    ] {
+        if label.is_empty() {
+            out.push("<div class='sep'></div>")
+            continue
+        }
+        let off: str = flag(!a.online && action != "print", "disabled")
+        if action == "menu" {
+            out.push("<button type='button' data-do='menu:$label' data-down='menu:$label' class='${flag(menu_open(a, label), "on")}' $off>${icon(pic)}<div class='drop'>$label</div></button>")
+        } else {
+            out.push("<button type='button' data-do='$action' $off>${icon(pic)}<div>$label</div></button>")
+        }
+    }
+    out.push("<div class='brand'>${icon("logo")}America Online</div></div>")
+    out
+}
+
+fn nav_bar(a: App) -> str {
+    let off: str = flag(!a.online, "disabled")
+    let out: str = "<div id='navbar'>"
+    for (action, sign, label) in [("nav-back", "&#9668;", "Previous window"), ("nav-next", "&#9658;", "Next window"), ("nav-stop", "&#10006;", "Close window"), ("go:welcome", "&#8962;", "Welcome window")] {
+        out.push("<button type='button' class='nav' data-do='$action' aria-label='$label' $off>$sign</button>")
+    }
+    out.push(button("keyword", "Find", "class='nav wide' $off"))
+    out.push(input(a, "address", "Keyword or web address", "placeholder='Type Keyword or Web Address here and click Go' $off"))
+    out.push(button("address", "Go", "class='nav wide' $off"))
+    out.push(button("keyword", "Keyword", "class='nav wide' $off"))
+    out.push("</div>")
+    out
+}
+
+fn task_bar(a: App) -> str {
+    let out: str = "<footer id='taskbar'>"
+    out.push("<button type='button' id='start' data-do='menu:Start' data-down='menu:Start' class='${flag(menu_open(a, "Start"), "on")}'><span></span><b>Start</b></button>")
+    if a.shown || a.online || !a.wins.is_empty() {
+        out.push("<button type='button' id='task' data-do='app-task' class='${flag(a.shown, "on")}'>${icon("logo")}America Online</button>")
+    }
+    let sound: str = if a.setup.sound { "Turn sound off" } else { "Turn sound on" }
+    out.push("<div id='tray'><button type='button' id='mute' data-do='mute' aria-label='$sound'>${aol_blood.icons.speaker(a.setup.sound)}</button><time>${clock(a.now)}</time></div></footer>")
+    out
+}
+
+pub struct Item {
+    pub label: str,
+    pub action: str = "",
+    /// Only works while signed on.
+    pub online: bool = false,
+}
+
+/// An item without a label is a divider.
+pub fn menu_items(a: App, name: str) -> Vec<Item> {
+    match name {
+        "File" => [Item { label: "New Mail", action: "go:write", online: true }, Item { label: "Download Manager", action: "go:download", online: true }, Item { label: "" }, Item { label: "Print...", action: "print" }, Item { label: "" }, Item { label: "Exit", action: "app-close" }],
+        "Edit" => [Item { label: "Copy", action: "copy" }, Item { label: "Select All", action: "select-all" }],
+        "Window" => {
+            let out: Vec<Item> = [Item { label: "Close All", action: "close-all", online: true }, Item { label: "" }]
+            for w in a.wins { out.push(Item { label: w.title.clone(), action: "show:${w.id}" }) }
+            out
+        }
+        "Sign Off" => [Item { label: "Sign Off", action: "go:signoff", online: true }],
+        "Help" => [Item { label: "Member Services", action: "go:help" }, Item { label: "Setup...", action: "setup" }, Item { label: "" }, Item { label: "About America Online", action: "about" }],
+        "Mail Center" => [Item { label: "Read Mail", action: "go:mail", online: true }, Item { label: "Write Mail", action: "go:write", online: true }],
+        "My Files" => [Item { label: "Download Manager", action: "go:download", online: true }],
+        "My AOL" => [Item { label: "Buddy List", action: "go:buddies", online: true }, Item { label: "My Profile", action: "profile", online: true }, Item { label: "Modem Setup", action: "setup" }],
+        "Favorites" => [Item { label: "Town Square Chat", action: "go:chat", online: true }, Item { label: "Angel's Home Page", action: "go:web", online: true }, Item { label: "Games", action: "go:channel:games", online: true }, Item { label: "Modem Sounds", action: "go:modem", online: true }],
+        "Internet" => [Item { label: "Go to the Web", action: "go:web", online: true }, Item { label: "Keyword or Address...", action: "keyword", online: true }],
+        "People" => [Item { label: "Town Square Chat", action: "go:chat", online: true }, Item { label: "Instant Message...", action: "go:im", online: true }, Item { label: "Buddy List", action: "go:buddies", online: true }],
+        "Start" => [Item { label: "America Online", action: "app-show" }, Item { label: "" }, Item { label: "Shut Down...", action: "shutdown" }],
+        _ => [],
+    }
+}
+
+fn popup(a: App, p: Popup) -> str {
+    let items = menu_items(a, p.menu)
+    let widest: u64 = 0
+    for i in items { if i.label.len() > widest { widest = i.label.len() } }
+    // Keep a menu near the right edge on the screen.
+    let room: f64 = a.vw / zoom(a) - high(130.0, widest.to_f64() * 6.5 + 46.0)
+    let x: f64 = high(0.0, low(p.x, room))
+    let edge: str = if p.up { "bottom" } else { "top" }
+    let out: str = "<div id='popup' role='menu' data-down='popup' style='left:${x}px;$edge:${p.y}px'>"
+    for i in items {
+        if i.label.is_empty() {
+            out.push("<hr>")
+        } else {
+            out.push(button("pick:${i.action}", i.label, "role='menuitem' ${flag(i.online && !a.online, "disabled")}"))
+        }
+    }
+    out.push("</div>")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Windows
+// ---------------------------------------------------------------------------
+
+fn window(a: App, w: Win, active: bool) -> str {
+    let r: Rect = place(a, w)
+    let id: str = esc(w.id)
+    let title: str = esc(w.title)
+    let z: u64 = depth(w)
+    let out: str = ""
+    if w.modal { out.push("<div class='shade' id='shade-$id' style='z-index:$z'></div>") }
+    let class: str = "win frame ${flag(active, "active")} ${flag(w.mini, "mini")} ${flag(w.maxed, "maxed")}"
+    let role: str = if w.modal { "role='alertdialog'" } else { "" }
+    out.push("<section id='$id' class='$class' $role aria-label='$title' data-down='win:$id' style='left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;z-index:$z'>")
+    out.push("<div class='titlebar' data-down='drag:$id' data-double='max:$id'><span class='ticon'>${aol_blood.icons.svg(w.icon)}</span><h2>$title</h2>")
+    if !w.fixed {
+        out.push(cap("min", id, "min", "Minimize $title"))
+        out.push(cap("max", id, "max", "Maximize $title"))
+    }
+    out.push(cap("close", id, "x", "Close $title"))
+    out.push("</div><div class='body'>")
+    out.push(match w.pane {
+        .SignOn => sign_on_page(a, w),
+        .Dial => dial_page(a),
+        .Welcome => welcome_page(a),
+        .Channels => channels_page(),
+        .Channel => channel_page(w.arg),
+        .Mail => mail_page(a, w),
+        .Read => read_page(w),
+        .Write => write_page(a, w),
+        .Buddies => buddies_page(a),
+        .Im => im_page(a, w),
+        .Chat => chat_page(a, w),
+        .Weather => weather_page(),
+        .Quotes => quotes_page(),
+        .Download => download_page(a, w),
+        .Web => web_page(w),
+        .Home => home_page(a, w),
+        .Modem => modem_page(a),
+        .Help => "<div class='pad col grow'><div class='well sheet pre'>${esc(aol_blood.online.help_text())}</div></div>",
+        .Dialog => dialog_page(a, w),
+    })
+    out.push("</div>")
+    if !w.fixed { out.push("<div class='grip' data-down='size:$id'></div>") }
+    out.push("</section>")
+    out
+}
+
+/// Title bar buttons. The empty `data-double` keeps a double click from maximizing.
+fn cap(verb: str, id: str, look: str, label: str) -> str {
+    "<button type='button' class='cap' data-do='$verb:$id' data-down='win:$id' data-double='' aria-label='$label'><i class='$look'></i></button>"
+}
+
+fn sign_on_page(a: App, w: Win) -> str {
+    let hello: str = if w.title == "Sign On" { "Welcome to America Online" } else { "Thanks for visiting!" }
+    let out: str = "<div class='signon'><div class='art blue'>${icon("logo")}<b>America<br>Online</b></div><div class='form'><h3>$hello</h3>"
+    out.push("<label for='signon-name'>Select Screen Name:</label>")
+    out.push(input(a, "signon-name", "Screen name", "maxlength='16' list='names'"))
+    out.push("<datalist id='names'><option value='${esc(a.state.screen_name)}'></option><option value='Guest'></option></datalist>")
+    // No data-field: whatever is typed here never leaves the box.
+    out.push("<label for='signon-password'>Enter Password:</label><input id='signon-password' type='password' value='********' autocomplete='off' title='For looks only. Whatever you type here is ignored.'>")
+    out.push("<label for='signon-place'>Select Location:</label><select id='signon-place' data-field>")
+    for (name, speed) in [("Home", 28800u64), ("Home (14.4 modem)", 14400), ("Office (33.6)", 33600), ("Fast lane (56K)", 56000)] {
+        out.push("<option value='$speed' ${flag(speed == a.setup.speed, "selected")}>$name</option>")
+    }
+    out.push("</select><div class='err' role='alert'>${esc(a.sign_error)}</div>")
+    out.push("<div class='row center'>${button("signon", "SIGN ON", "class='go'")}</div>")
+    out.push("<div class='foot'>${button("setup", "SETUP", "")}${button("access", "ACCESS NUMBERS", "")}${button("go:help", "HELP", "")}<small>Version 4.0</small></div></div></div>")
+    out
+}
+
+fn dial_page(a: App) -> str {
+    let speed: u64 = a.setup.speed
+    let ms: i64 = if a.dial_at > 0 { a.now - a.dial_at } else { 0 }
+    let stage: u64 = 0
+    let line: str = "Initializing modem..."
+    let detail: str = "ATZ  OK"
+    if a.dial_at > 0 {
+        let call = aol_blood.modem.call(digits(a.setup.number), speed, false)
+        for m in call.plan.marks {
+            if m.at_ms.to_i64() <= ms || stage == 0 {
+                stage = m.stage
+                detail = m.name.clone()
+            }
+        }
+        let first: str = if a.setup.waiting { "*70, " } else { "" }
+        let words: str = if stage == 1 { "Dialing $first${a.setup.number}..." } else if stage == 2 { "Connecting at ${thousands(speed)} bps..." } else { "Checking password..." }
+        line = "Step $stage: $words"
+    }
+    let out: str = "<div class='panels'>"
+    for i in 0..3 { out.push("<div class='${flag(i < stage, "lit")}'>${aol_blood.icons.scene(i)}</div>") }
+    out.push("</div><div class='status' role='status'><b>${esc(line)}</b><small>${esc(detail)}</small></div><div class='leds'>")
+    let blink: bool = stage > 1 && ms % 160 < 80
+    for (name, on) in [("HS", stage > 1 && speed > 14400), ("CD", stage > 2), ("OH", stage > 0), ("RD", blink), ("SD", stage > 1 && !blink), ("TR", true), ("MR", true)] {
+        out.push("<span class='${flag(on, "on")}'><i></i>$name</span>")
+    }
+    out.push("</div><div class='row center'>${button("close:dial", "Cancel", "")}</div>")
+    out
+}
+
+fn tile(pic: str, title: str, sub: str, action: str, class: str) -> str {
+    "<button type='button' class='tile $class' data-do='$action'>${icon(pic)}<div><b>${esc(title)}</b><small>${esc(sub)}</small></div></button>"
+}
+
+fn welcome_page(a: App) -> str {
+    let n: u64 = unread(a.state)
+    let out: str = "<div class='welcome'><div class='side blue'>"
+    if n > 0 {
+        out.push(tile("read", "You've Got Mail!", if n == 1 { "1 new message" } else { "$n new messages" }, "go:mail", "mail"))
+    } else {
+        out.push(tile("mailcenter", "No New Mail", "Mail Center", "go:mail", "mail"))
+    }
+    out.push(tile("chat", "People Connection", "Chat now", "go:chat", ""))
+    out.push(tile("channels", "Channels", "Explore the service", "go:channels", ""))
+    out.push(tile("internet", "Go to the Web", "Home pages and more", "go:web", ""))
+    out.push(tile("download", "Downloads", "Get the hot files", "go:download", ""))
+    out.push("</div><div class='main'><header>${icon("logo")}<div><b>Welcome, ${esc(a.state.screen_name)}</b>${long_date(a.now)}</div></header><div class='features'>")
+    for (id, from) in [("today", 0u64), ("news", 0), ("computing", 1)] {
+        let .Some(c) = aol_blood.online.find_channel(id) else { continue }
+        for i in from..from + 2 {
+            out.push(button("go:channel:$id", c.stories[i].head, "class='link'"))
+            out.push("<p>${esc(c.title)}: ${esc(c.tagline)}</p>")
+        }
+    }
+    out.push("</div></div></div>")
+    out
+}
+
+fn channels_page() -> str {
+    let out: str = "<div class='channels blue'>"
+    for c in aol_blood.online.channel_tabs() { out.push(button("go:channel:${c.id}", c.title, "style='background:${c.color}'")) }
+    out.push("</div>")
+    out
+}
+
+fn channel_page(id: str) -> str {
+    let .Some(c) = aol_blood.online.find_channel(id) else { return "" }
+    let out: str = "<div class='chan-head' style='background:${c.color}'><b>${esc(c.title)}</b>${esc(c.tagline)}</div><div class='chan-body'><nav>"
+    for l in c.links { out.push(button("link:$l", l, "")) }
+    out.push("</nav><div class='well'>")
+    for s in c.stories { out.push("<article class='story'><b style='color:${c.color}'>${esc(s.head)}</b><p class='pre'>${esc(s.body)}</p></article>") }
+    out.push("</div></div>")
+    out
+}
+
+fn mail_page(a: App, w: Win) -> str {
+    let out: str = "<div class='pad col grow' style='gap:0'><div class='tabs' role='tablist'>"
+    for (tab, name) in [("new", "New Mail"), ("old", "Old Mail"), ("sent", "Sent Mail")] {
+        let on: bool = tab == w.arg
+        out.push(button("tab:$tab", name, "role='tab' aria-selected='$on' class='${flag(on, "on")}'"))
+    }
+    out.push("</div><div class='well box' id='mail-list' tabindex='0'>")
+    let rows = mail_rows(a, w.arg)
+    if rows.is_empty() {
+        out.push("<p style='padding:8px'>${if w.arg == "new" { "You have no new mail." } else { "This folder is empty." }}</p>")
+    } else {
+        let sel: u64 = if selected(a, w) is .Some(m) { m.id } else { 0 }
+        out.push("<table><tbody>")
+        for m in rows {
+            let who: str = if w.arg == "sent" { m.to.clone() } else { m.from.clone() }
+            out.push("<tr class='${flag(m.id == sel, "sel")} ${flag(!m.read, "new")}' data-do='row:${m.id}' data-double='mail-read'><td><span class='env'>${aol_blood.icons.svg("read")}</span></td><td>${esc(m.date)}</td><td>${esc(who)}</td><td>${esc(m.subject)}</td></tr>")
+        }
+        out.push("</tbody></table>")
+    }
+    out.push("</div><div class='row center' style='padding-top:8px'>${button("mail-read", "Read", "")}${button("go:write", "Write", "")}${button("mail-reply", "Reply", "")}${button("mail-delete", "Delete", "")}</div></div>")
+    out
+}
+
+fn read_page(w: Win) -> str {
+    let .Some(m) = w.mail.clone() else { return "" }
+    let out: str = "<div class='pad col grow'><div class='well' style='flex:none'><div class='pre'>Subj:\t${esc(m.subject)}\nDate:\t${esc(m.date)}\nFrom:\t${esc(m.from)}\nTo:\t${esc(m.to)}</div></div>"
+    out.push("<div class='well sheet pre'>${esc(m.body)}</div>")
+    out.push("<div class='row center'>${button("reply:${w.id}", "Reply", "")}${button("forward:${w.id}", "Forward", "")}${button("delete:${w.id}", "Delete", "")}</div></div>")
+    out
+}
+
+fn write_page(a: App, w: Win) -> str {
+    let id: str = w.id.clone()
+    let out: str = "<div class='pad row grow' style='align-items:stretch'><div class='col grow'>"
+    out.push("<div class='row'><b style='width:52px'>Send To:</b>${input(a, "$id-to", "Send To", "class='grow'")}</div>")
+    out.push("<div class='row'><b style='width:52px'>Subject:</b>${input(a, "$id-subject", "Subject", "class='grow'")}</div>")
+    // The first newline after <textarea> is dropped by HTML, so add one to lose.
+    out.push("<textarea class='sheet' id='$id-body' data-field aria-label='Message'>\n${esc(field(a, "$id-body"))}</textarea></div>")
+    out.push("<div class='col'>${button("send:$id", "Send Now", "style='height:46px;font-weight:bold'")}${button("close:$id", "Cancel", "")}</div></div>")
+    out
+}
+
+fn buddies_page(a: App) -> str {
+    let all = aol_blood.online.buddies()
+    let out: str = "<div class='col grow' style='padding:4px'><div class='well buddies'>"
+    for group in ["Buddies", "Family", "Co-Workers"] {
+        let total: u64 = 0
+        let on: u64 = 0
+        let rows: str = ""
+        for b in all {
+            if b.group != group { continue }
+            total += 1
+            if !is_on(a, b.name) { continue }
+            on += 1
+            let class: str = "${flag(b.name == a.buddy, "sel")} ${flag(!b.away.is_empty(), "away")} ${flag(b.name == a.fresh, "just")}"
+            rows.push("<button type='button' id='buddy-${b.name}' class='$class' data-do='buddy:${b.name}' data-double='im:${b.name}'>${b.name}</button>")
+        }
+        out.push("<h3>$group ($on/$total)</h3>$rows")
+    }
+    let slim: str = "class='grow' style='padding:0'"
+    out.push("</div><div class='row' style='gap:3px'>${button("buddy-im", "IM", slim)}${button("buddy-profile", "Profile", slim)}${button("go:chat", "Chat", slim)}</div></div>")
+    out
+}
+
+/// `data-stick` asks the loader to follow new lines while the reader is at the bottom.
+fn log(w: Win) -> str {
+    let out: str = "<div class='well log' id='${esc(w.id)}-log' role='log' data-stick>"
+    for l in w.log { out.push("<div><span class='${l.class}'>${esc(l.who)}:</span> ${esc(l.text)}</div>") }
+    out.push("</div>")
+    out
+}
+
+fn im_page(a: App, w: Win) -> str {
+    let who: str = w.arg.clone()
+    let box_id: str = "${w.id}-box"
+    let out: str = "<div class='pad col grow'>${log(w)}<textarea id='$box_id' data-field rows='3' style='width:100%' aria-label='Message to $who'>${esc(field(a, box_id))}</textarea>"
+    out.push("<div class='row'>${button("im-send:$who", "Send", "style='font-weight:bold'")}${button("profile:$who", "Get Profile", "")}${button("close:${w.id}", "Cancel", "style='margin-left:auto'")}</div></div>")
+    out
+}
+
+fn chat_page(a: App, w: Win) -> str {
+    let people: Vec<str> = aol_blood.online.room().people
+    let me: str = a.state.screen_name.clone()
+    let out: str = "<div class='pad row grow' style='align-items:stretch'><div class='col grow'>${log(w)}<div class='row'>${input(a, "chat-box", "Chat message", "class='grow' maxlength='200'")}${button("chat-send", "Send", "style='font-weight:bold'")}</div></div>"
+    out.push("<div class='col' style='width:122px'><div><b>${people.len() + 1}</b> people here</div><ul class='people well grow'><li>${button("profile:$me", me, "")}</li>")
+    for p in people { out.push("<li>${button("profile:$p", p, "")}</li>") }
+    out.push("</ul></div></div>")
+    out
+}
+
+fn weather_page() -> str {
+    let out: str = "<div class='pad col grow'><div class='well grow' style='padding:0'><table class='tbl'><tbody><tr><th>City</th><th>Today</th><th>High</th><th>Low</th></tr>"
+    for (city, sky, top, bottom) in aol_blood.online.forecast() { out.push("<tr><td>$city</td><td>$sky</td><td>$top&deg;</td><td>$bottom&deg;</td></tr>") }
+    out.push("</tbody></table></div><small>Made-up forecast. Look out a window.</small></div>")
+    out
+}
+
+fn quotes_page() -> str {
+    let out: str = "<div class='pad col grow'><div class='well grow' style='padding:0'><table class='tbl'><tbody><tr><th>Symbol</th><th>Company</th><th>Last</th><th>Change</th></tr>"
+    for (symbol, company, last, change) in aol_blood.online.quotes() {
+        let class: str = if change.starts_with("-") { "down" } else { "up" }
+        out.push("<tr><td><b>$symbol</b></td><td>${esc(company)}</td><td>$last</td><td class='$class'>$change</td></tr>")
+    }
+    out.push("</tbody></table></div><small>Fictional companies. Delayed by about 28 years.</small></div>")
+    out
+}
+
+fn download_page(a: App, w: Win) -> str {
+    let running: bool = w.at > 0
+    let done: i64 = if running { low(100.0, ((a.now - w.at) * 100).to_f64() / DOWNLOAD_MS.to_f64()).to_i64() } else if w.sel == 1 { 100 } else { 0 }
+    let line: str = if running { "${w.text}: $done%   About ${(100 - done) * 47 / 100 + 1} minutes remaining." } else if w.sel == 1 { "${w.text}: finished." } else { "Ready." }
+    let picked: str = field(a, "download-file")
+    let out: str = "<div class='pad col grow'><b>Hot files</b><select id='download-file' data-field size='5' aria-label='Files'>"
+    let first: bool = true
+    for (name, about) in aol_blood.online.hot_files() {
+        let on: bool = name == picked || (first && picked.is_empty())
+        first = false
+        out.push("<option value='$name' ${flag(on, "selected")}>$name&nbsp;&nbsp; $about</option>")
+    }
+    out.push("</select><div>${esc(line)}</div><div class='bar'><i style='width:$done%'></i></div><div class='row center'>${button("download", "Download Now", flag(running, "disabled"))}</div></div>")
+    out
+}
+
+fn web_page(w: Win) -> str {
+    let url: str = esc(w.arg)
+    "<div class='home' style='background:#fff;color:#000'><h3 style='color:#0a3a8c;text-shadow:none'>Contacting host...</h3><p style='margin:12px 0;overflow-wrap:anywhere'>${esc(w.title)}</p><p>At 28.8 this page would be ready around Thursday.</p><p style='margin-top:12px'><a href='$url' target='_blank' rel='noopener noreferrer' style='color:#00c'>Open it in your real browser</a></p></div>"
+}
+
+fn home_page(a: App, w: Win) -> str {
+    let out: str = "<div class='home'><h3>~*~ AnGeL's HoMePaGe ~*~</h3><p class='blink'>!!! WELCOME TO MY CORNER OF THE WEB !!!</p><hr><div class='work'><b>UNDER CONSTRUCTION</b></div>"
+    out.push("<p>Hiii my name is Angel and this is my page. It is about me, my cat Mr. Whiskers, and my favorite bands. More coming soon!!</p>")
+    out.push("<p style='margin:10px 0'>You are visitor number <span class='count'>004127</span></p><hr><h3 style='font-size:18px'>GuEsTbOoK</h3>")
+    for l in w.log { out.push("<p>${esc(l.who)}: ${esc(l.text)}</p>") }
+    out.push("<div style='margin:8px 0'>${input(a, "home-box", "Guestbook entry", "maxlength='80'")}${button("guestbook", "Sign it!", "")}</div><small>Best viewed at 800 x 600 in 256 colors</small></div>")
+    out
+}
+
+fn modem_page(a: App) -> str {
+    let plan = aol_blood.modem.call(digits(a.setup.number), a.setup.speed, false).plan
+    let out: str = "<div class='pad col grow'><p>The call to ${esc(a.setup.number)} at ${thousands(plan.speed)} bps, synthesized in Blood:</p><div class='well grow'><table><tbody>"
+    for m in plan.marks {
+        let hundredths: i64 = (m.at_ms / 10 % 100).to_i64()
+        out.push("<tr><td style='width:56px'>${m.at_ms / 1000}.${two(hundredths)} s</td><td>${esc(m.name)}</td></tr>")
+    }
+    out.push("</tbody></table></div><div class='row center'>${button("modem-play", "Play", "")}${button("modem-stop", "Stop", "")}</div></div>")
+    out
+}
+
+fn check(a: App, id: str, label: str) -> str {
+    "<label><input type='checkbox' id='$id' data-field ${flag(!field(a, id).is_empty(), "checked")}>$label</label>"
+}
+
+fn dialog_page(a: App, w: Win) -> str {
+    let out: str = "<div class='dlg grow'>${icon(w.icon)}<div class='col grow'>"
+    if !w.text.is_empty() { out.push("<p class='pre'>${esc(w.text)}</p>") }
+    match w.ask {
+        .Setup => {
+            out.push("<label class='row'>Phone number:${input(a, "ask-number", "Phone number", "maxlength='18'")}</label>")
+            out.push(check(a, "ask-waiting", "Dial *70 first to disable call waiting"))
+            out.push(check(a, "ask-speaker", "Speaker on"))
+        }
+        .Access => {
+            out.push("<select id='ask-access' data-field aria-label='Access number'>")
+            for (number, town) in [("555-2368", "Hometown"), ("555-0142", "Next Town Over"), ("(800) 555-0199", "Toll-free")] {
+                out.push("<option value='$number' ${flag(number == field(a, "ask-access"), "selected")}>$number&nbsp;&nbsp;$town</option>")
+            }
+            out.push("</select>")
+        }
+        .Keyword => out.push(input(a, "ask-keyword", "Keyword", "style='width:100%'")),
+        .NewIm => out.push(input(a, "ask-im", "Screen name", "")),
+        _ => {}
+    }
+    out.push("</div></div><div class='row center' style='padding:0 0 10px'>")
+    for i in 0..w.buttons.len() { out.push(button("answer:${w.id}:${w.buttons[i]}", w.buttons[i], "id='${w.id}-$i' style='min-width:75px'")) }
+    out.push("</div>")
+    out
+}

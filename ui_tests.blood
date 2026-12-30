@@ -1,0 +1,119 @@
+namespace aol_blood.ui
+
+fn ev(kind: str, id: str, now: i64) -> Event {
+    Event { kind: kind.clone(), id: id.clone(), now: now, vw: 1280.0, vh: 860.0, mw: 1000.0, mh: 600.0 }
+}
+
+fn click(mut a: App, id: str) -> Reply {
+    let e: Event = ev("click", id, a.now)
+    step(mut a, e)
+}
+
+fn has_cmd(r: Reply, op: str, x: str) -> bool {
+    for c in r.cmds { if c.op == op && c.a == x { return true } }
+    false
+}
+
+/// An App that has dialed in with the first mailbox.
+fn online_app() -> App {
+    let a = new_app()
+    a.state = aol_blood.online.first_state()
+    a.now = 1_000_000
+    let _ = step(mut a, ev("size", "", 1_000_000))
+    signed_on(mut a)
+    a.cmds = []
+    a
+}
+
+test "sign on, dial, and arrive online on the modem's schedule" {
+    let a = new_app()
+    let _ = step(mut a, ev("start", "", 5000))
+    let seed: str = std.json.encode(aol_blood.online.first_state())
+    let _ = step(mut a, Event { value: seed.clone(), status: 200, ..ev("reply", "start", 5000) })
+    assert find_win(a, "signon").is_some()
+    assert has_cmd(click(mut a, "signon"), "fetch", "POST")
+    let r = step(mut a, Event { value: seed, status: 200, ..ev("reply", "signon", 5000) })
+    assert has_cmd(r, "play", "dial")
+    let _ = step(mut a, ev("playing", "dial", 6000))
+    let _ = step(mut a, ev("tick", "", 6000 + a.dial_length - 1))
+    assert !a.online
+    let _ = step(mut a, ev("tick", "", 6000 + a.dial_length))
+    assert a.online && find_win(a, "dial").is_none() && find_win(a, "welcome").is_some()
+}
+
+test "cancelling the call returns to the sign-on screen" {
+    let a = new_app()
+    a.now = 5000
+    dial(mut a)
+    a.cmds = []
+    assert has_cmd(click(mut a, "close:dial"), "stop", "dial")
+    assert find_win(a, "signon").is_some() && !a.online
+}
+
+test "windows drag, stay inside the workspace, and come back from minimized" {
+    let a = online_app()
+    let i: u64 = find_win(a, "welcome") ?? 0
+    let before: Rect = place(a, a.wins[i])
+    let _ = step(mut a, Event { x: 300.0, y: 200.0, ..ev("down", "drag:welcome", a.now) })
+    let z: f64 = zoom(a)
+    let _ = step(mut a, Event { x: 300.0 + 50.0 * z, y: 200.0, ..ev("move", "", a.now) })
+    let moved: f64 = place(a, a.wins[i]).x - before.x
+    assert moved > 49.9 && moved < 50.1
+    let _ = step(mut a, Event { x: 9000.0, y: 9000.0, ..ev("move", "", a.now) })
+    let edge: Rect = place(a, a.wins[i])
+    assert edge.x + edge.w == a.mw && edge.y + edge.h == a.mh
+    let _ = step(mut a, ev("up", "", a.now))
+    let _ = click(mut a, "min:welcome")
+    assert place(a, a.wins[i]).h == 24.0
+    let _ = click(mut a, "max:welcome")
+    assert place(a, a.wins[i]) == edge
+}
+
+test "a message box blocks everything behind it" {
+    let a = online_app()
+    let _ = click(mut a, "keyword")
+    let _ = click(mut a, "go:weather")
+    assert find_win(a, "weather").is_none()
+    let _ = step(mut a, Event { value: "weather", ..ev("input", "ask-keyword", a.now) })
+    let _ = step(mut a, Event { key: "Enter", ..ev("key", "ask-keyword", a.now) })
+    assert find_win(a, "weather").is_some()
+}
+
+test "typed text can never become markup" {
+    assert esc("<b a='1'>&\"") == "&lt;b a=&#39;1&#39;&gt;&amp;&quot;"
+    let a = online_app()
+    im_window(mut a, "Neo2Matrix", false)
+    let _ = step(mut a, Event { value: "<img src=x>", ..ev("input", "im-Neo2Matrix-box", a.now) })
+    let r = click(mut a, "im-send:Neo2Matrix")
+    assert r.html.contains("&lt;img src=x&gt;") && !r.html.contains("<img")
+    let _ = step(mut a, ev("tick", "", a.now + 5000))
+    let i: u64 = find_win(a, "im-Neo2Matrix") ?? 0
+    assert a.wins[i].log.len() == 2
+}
+
+test "an answer to your mail stays hidden until the next check" {
+    let a = online_app()
+    let st = a.state.clone()
+    aol_blood.online.send_mail(mut st, "Neo2Matrix", "hi", "hello", "3/14/98")
+    let text: str = std.json.encode(st)
+    let before: u64 = a.state.mail.len()
+    write_window(mut a, "Neo2Matrix", "hi", "hello")
+    let _ = step(mut a, Event { value: text.clone(), status: 200, ..ev("reply", "send:write1", a.now) })
+    assert a.state.mail.len() == before + 1 && find_win(a, "write1").is_none()
+    let r = step(mut a, Event { value: text, status: 200, ..ev("reply", "check", a.now) })
+    assert a.state.mail.len() == before + 2 && has_cmd(r, "play", "mail")
+}
+
+test "dates always land in 1998" {
+    assert short_date(0) == "1/1/98"
+    assert month_day(20817) == (12, 30)
+    assert month_day(19782) == (2, 29)
+    assert long_date(20817 * 86_400_000) == "Wednesday, December 30, 1998"
+    assert clock(0) == "12:00 AM" && clock(47_100_000) == "1:05 PM"
+}
+
+test "phone numbers and speeds" {
+    assert phone_text("(800) 555-0199 <b>") == "(800) 555-0199"
+    assert phone_text("abc") == "555-2368"
+    assert thousands(28800) == "28,800" && thousands(56000) == "56,000" && thousands(1005) == "1,005"
+}

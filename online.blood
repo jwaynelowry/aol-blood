@@ -447,3 +447,74 @@ pub fn keyword(raw: str) -> Destination {
     }
     Destination { kind: "none", arg: text.clone() }
 }
+
+// ---------------------------------------------------------------------------
+// Weather, quotes, downloads and help
+// ---------------------------------------------------------------------------
+
+/// City, sky, high, low.
+pub fn forecast() -> Vec<(str, str, u64, u64)> {
+    [
+        ("Hometown", "Partly cloudy", 68, 49),
+        ("New York", "Rain by evening", 54, 43),
+        ("Chicago", "Windy, of course", 47, 35),
+        ("Dallas", "Sunny", 79, 58),
+        ("Denver", "Snow, then sun, then snow", 41, 22),
+        ("San Francisco", "Fog", 61, 51),
+        ("Miami", "Hot", 88, 75),
+    ]
+}
+
+/// Symbol, company, last price, change. Prices are in eighths, as they were until 2001.
+pub fn quotes() -> Vec<(str, str, str, str)> {
+    [
+        ("DIAL", "Dial Tone Holdings", "42 1/8", "+1 1/4"),
+        ("FLPY", "Floppy & Sons", "18 1/2", "-3/8"),
+        ("BEEP", "Pager World", "63 3/4", "+2 1/2"),
+        ("VHS", "Rewind Rentals", "91", "+7/8"),
+        ("PETZ", "PetFood by Mail", "114 1/4", "+11 1/2"),
+        ("Y2K", "Bunker Supply Co.", "20", "+4 1/8"),
+    ]
+}
+
+/// File name and description.
+pub fn hot_files() -> Vec<(str, str)> {
+    [
+        ("COOLCURS.ZIP", "212K  Animated cursors"),
+        ("TOASTR32.EXE", "640K  Screen saver"),
+        ("MIDIPACK.ZIP", "388K  50 TV theme songs"),
+        ("WAZZUP.WAV", "96K  Funny sound"),
+        ("DEMOGAME.ZIP", "1.4M  Shareware, first level only"),
+    ]
+}
+
+/// Where a link inside a channel leads, or "" when that area is "being updated".
+pub fn link_target(label: str) -> str {
+    match label {
+        "Quotes" => "quotes",
+        "Weather" => "weather",
+        "Download Center" => "download",
+        "Celebrity Chat" | "Trivia" => "chat",
+        "Help Desk" => "help",
+        "Web Publishing" => "web",
+        _ => "",
+    }
+}
+
+pub fn help_text() -> str {
+    """
+    SIGNING ON
+    Pick a screen name and click SIGN ON. The password box is only for show, and nothing you type in it is used or saved.
+
+    SETUP changes the phone number and the speaker. ACCESS NUMBERS lists other numbers. Each number really does dial its own tones.
+
+    KEYWORDS (Ctrl+K)
+    MAIL, WRITE, IM, BUDDY, CHAT, CHANNELS, NEWS, SPORTS, GAMES, COMPUTING, WEATHER, QUOTES, DOWNLOAD, WEB, MODEM, GOODBYE
+
+    MAIL
+    Write to any name in your Buddy List and you will get an answer. Strangers bounce.
+
+    BUDDY LIST
+    Double-click a name to send an Instant Message.
+    """
+}

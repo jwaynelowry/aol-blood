@@ -1,18 +1,11 @@
 namespace aol_blood
 
-// America Online, circa 1998, served by one native Blood program.
+// America Online, circa 1998. This native program serves the page, keeps the
+// mailbox and synthesizes the sound. The interface is in desk.blood and
+// pages.blood, which run in the browser as WebAssembly.
 
 @derive(std.Json)
 pub struct SignOnReq { pub screen_name: str }
-
-@derive(std.Json)
-pub struct ImReq {
-    pub to: str,
-    pub text: str,
-}
-
-@derive(std.Json)
-pub struct ChatReq { pub text: str }
 
 @derive(std.Json)
 pub struct MailReq {
@@ -72,7 +65,8 @@ fn query(req: http.Request, name: str) -> str {
 pub fn asset_type(name: str) -> Option<str> {
     match name {
         "style.css" => .Some("text/css; charset=utf-8"),
-        "app.js" | "icons.js" => .Some("application/javascript; charset=utf-8"),
+        "loader.js" => .Some("application/javascript; charset=utf-8"),
+        "aol.wasm" => .Some("application/wasm"),
         "voice/welcome.wav" | "voice/mail.wav" | "voice/goodbye.wav" | "voice/filesdone.wav" => .Some("audio/wav"),
         _ => .None,
     }
@@ -82,23 +76,14 @@ layer App.Aol(move data_path: str, move web_root: str): http.App needs { std.sys
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/assets/*path", 1)?
-        b.add(.Get, "/api/dial", 2)?
-        b.add(.Get, "/audio/dial.wav", 3)?
-        b.add(.Get, "/audio/fx/{name}", 4)?
+        b.add(.Get, "/audio/dial.wav", 2)?
+        b.add(.Get, "/audio/fx/{name}", 3)?
+        b.add(.Get, "/favicon.ico", 4)?
         b.add(.Get, "/api/state", 5)?
         b.add(.Post, "/api/signon", 6)?
-        b.add(.Get, "/api/channels", 7)?
-        b.add(.Get, "/api/channels/{id}", 8)?
-        b.add(.Get, "/api/keyword", 9)?
-        b.add(.Get, "/api/buddies", 10)?
-        b.add(.Post, "/api/im", 11)?
-        b.add(.Get, "/api/room", 12)?
-        b.add(.Get, "/api/chat", 13)?
-        b.add(.Post, "/api/chat", 14)?
-        b.add(.Post, "/api/mail", 15)?
-        b.add(.Post, "/api/mail/{id}/read", 16)?
-        b.add(.Delete, "/api/mail/{id}", 17)?
-        b.add(.Get, "/favicon.ico", 18)?
+        b.add(.Post, "/api/mail", 7)?
+        b.add(.Post, "/api/mail/{id}/read", 8)?
+        b.add(.Delete, "/api/mail/{id}", 9)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -112,30 +97,15 @@ layer App.Aol(move data_path: str, move web_root: str): http.App needs { std.sys
             let .Some(kind) = asset_type(name) else { return http.Response.text(404, "Not found") }
             return file("$web_root/$name", kind)
         }
-        if route == 2 || route == 3 {
+        if route == 2 {
             let speed: u64 = std.num.parse_u64(query(req, "speed")) ?? 28800
-            let call = modem.call(query(req, "number"), speed, route == 3)
-            if route == 2 { return http.Response.json(200, call.plan) }
-            return sound(call.samples)
+            return sound(modem.call(query(req, "number"), speed, true).samples)
         }
-        if route == 4 {
+        if route == 3 {
             let .Some(samples) = modem.effect(req.param(0) ?? "") else { return http.Response.text(404, "Not found") }
             return sound(samples)
         }
-        if route == 7 { return http.Response.json(200, online.ChannelTabs { channels: online.channel_tabs() }) }
-        if route == 8 {
-            let .Some(c) = online.find_channel(req.param(0) ?? "") else { return err(404, "No such channel") }
-            return http.Response.json(200, c)
-        }
-        if route == 9 { return http.Response.json(200, online.keyword(query(req, "k"))) }
-        if route == 10 { return http.Response.json(200, online.Buddies { buddies: online.buddies() }) }
-        if route == 11 {
-            let body = std.json.decode_bytes<ImReq>(req.body_bytes()) catch { _ => return err(400, "Bad message") }
-            return http.Response.json(200, online.Lines { lines: online.im_replies(body.to, body.text) })
-        }
-        if route == 12 { return http.Response.json(200, online.room()) }
-        if route == 13 { return http.Response.json(200, online.chatter(std.num.parse_u64(query(req, "n")) ?? 0)) }
-        if route == 18 { return http.Response.empty(204) }
+        if route == 4 { return http.Response.empty(204) }
 
         // Everything below reads the member's saved state.
         let st = load(data_path) catch { _ => return err(500, "Could not open your mailbox") }
@@ -149,11 +119,7 @@ layer App.Aol(move data_path: str, move web_root: str): http.App needs { std.sys
             st.screen_name = name
             return save_and_reply(data_path, st)
         }
-        if route == 14 {
-            let body = std.json.decode_bytes<ChatReq>(req.body_bytes()) catch { _ => return err(400, "Bad message") }
-            return http.Response.json(200, online.Lines { lines: online.chat_replies(st.screen_name, body.text) })
-        }
-        if route == 15 {
+        if route == 7 {
             let body = std.json.decode_bytes<MailReq>(req.body_bytes()) catch { _ => return err(400, "Bad mail") }
             if body.to.trim().is_empty() { return err(400, "Please enter a screen name in the Send To box.") }
             online.send_mail(mut st, body.to.trim(), body.subject, body.body, body.date)
@@ -161,7 +127,7 @@ layer App.Aol(move data_path: str, move web_root: str): http.App needs { std.sys
         }
         let id: u64 = std.num.parse_u64(req.param(0) ?? "") ?? 0
         let .Some(at) = online.find_mail(st, id) else { return err(404, "That mail is no longer available") }
-        if route == 16 {
+        if route == 8 {
             st.mail[at].read = true
         } else {
             st.mail.retain { m => m.id != id }
@@ -176,6 +142,10 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     let port_n: u64 = std.num.parse_u64(std.sys.Env.var("AOL_PORT") ?? "1998") ?? 1998
     if !(std.sys.Fs.exists("$web_root/index.html") ?? false) {
         std.sys.Stdio.eprintln("Cannot find $web_root/index.html. Run from the repo folder or set AOL_WEB.")
+        return
+    }
+    if !(std.sys.Fs.exists("$web_root/aol.wasm") ?? false) {
+        std.sys.Stdio.eprintln("Cannot find $web_root/aol.wasm. Run ./build.sh first.")
         return
     }
     std.sys.Stdio.eprintln("AOL in Blood is ready: http://127.0.0.1:$port_n")

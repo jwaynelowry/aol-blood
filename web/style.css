@@ -10,6 +10,7 @@ body, button, input, select, textarea { font: 11px/1.3 "MS Sans Serif", "Microso
 [hidden] { display: none !important; }
 h1, h2, h3, p { margin: 0; font-size: inherit; font-weight: normal; }
 svg { display: block; width: 100%; height: 100%; }
+#root { height: 100%; }
 #screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: #008080; user-select: none; }
 
 button { background: var(--face); border: 0; border-radius: 0; box-shadow: var(--out); padding: 4px 10px; min-height: 23px; }
@@ -66,8 +67,8 @@ textarea { resize: none; display: block; }
 
 #mdi { flex: 1; position: relative; overflow: hidden; background: #808080; box-shadow: var(--in); }
 
-/* MDI windows */
-.win { position: absolute; display: flex; flex-direction: column; animation: none; }
+/* Windows */
+.win { position: absolute; display: flex; flex-direction: column; }
 .win > .body { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 2px; position: relative; }
 .win.mini > .body, .win.mini > .grip { display: none; }
 .win.maxed > .grip { display: none; }
@@ -90,8 +91,8 @@ textarea { resize: none; display: block; }
 .signon .art span circle { fill: #0b2f7d; }
 .signon .art span path:last-child { stroke: #fff; }
 .signon .art b { font: italic bold 25px/1 "Times New Roman", "Liberation Serif", serif; }
-.signon form { padding: 14px 16px 10px; display: flex; flex-direction: column; gap: 5px; margin: 0; }
-.signon form h3 { font: bold 17px/1.2 Arial, "Liberation Sans", sans-serif; color: #0a3a8c; margin-bottom: 5px; }
+.signon .form { padding: 14px 16px 10px; display: flex; flex-direction: column; gap: 5px; margin: 0; }
+.signon .form h3 { font: bold 17px/1.2 Arial, "Liberation Sans", sans-serif; color: #0a3a8c; margin-bottom: 5px; }
 .signon label { font-weight: bold; margin-top: 4px; }
 .signon .go { font-weight: bold; font-size: 13px; padding: 6px 22px; background: #ffd75e; }
 .signon .foot { margin-top: auto; display: flex; gap: 5px; align-items: center; }
@@ -215,7 +216,7 @@ table { border-collapse: collapse; width: 100%; font-size: 12px; }
 #popup button { display: block; width: 100%; text-align: left; box-shadow: none; padding: 3px 18px 3px 20px; min-height: 0; white-space: nowrap; }
 #popup button:hover:not(:disabled), #popup button:focus { background: var(--navy); color: #fff; outline: none; }
 #popup hr { border: 0; border-top: 1px solid var(--lo); border-bottom: 1px solid #fff; margin: 3px 1px; }
-#off { position: fixed; inset: 0; background: #000; display: grid; place-items: center; text-align: center; cursor: pointer; }
+#off { position: fixed; inset: 0; z-index: 999999; background: #000; display: grid; place-items: center; text-align: center; cursor: pointer; }
 #off p { color: #f08a1c; font: bold 30px/1.5 Arial, "Liberation Sans", sans-serif; }
 
 @media (prefers-reduced-motion: reduce) {

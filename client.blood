@@ -1,0 +1,33 @@
+namespace aol_blood.client
+
+// The WebAssembly edge. The loader keeps the handle from `aol_open`, passes each
+// event to `aol_send` as JSON, then copies the JSON reply out with `aol_reply`.
+
+pub struct Session {
+    pub app: aol_blood.ui.App,
+    pub reply: str,
+}
+
+@export("aol_open")
+pub fn open() -> u64 {
+    std.hot.box_new(Session { app: aol_blood.ui.new_app(), reply: "" })
+}
+
+/// Returns the length of the reply in bytes.
+@export("aol_send")
+pub fn send(handle: u64, message: [u8]) -> u32 {
+    let s = std.hot.box_take<Session>(handle)
+    let event = std.json.decode_bytes<aol_blood.ui.Event>(message) ?? aol_blood.ui.Event { kind: "tick" }
+    s.reply = std.json.encode(aol_blood.ui.step(mut s.app, event))
+    let n: u32 = s.reply.len().to_u32()
+    std.hot.box_put(handle, move s)
+    n
+}
+
+@export("aol_reply")
+pub fn reply(handle: u64, mut out: [u8]) {
+    let s = std.hot.box_take<Session>(handle)
+    let bytes = std.bytes.of_str(s.reply)
+    for i in 0..bytes.len() { if i < out.len() { out[i] = bytes[i] } }
+    std.hot.box_put(handle, move s)
+}

@@ -8,3 +8,4 @@
 *.obj
 /aol_blood
 /data/
+/web/aol.wasm

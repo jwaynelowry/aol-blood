@@ -1,6 +1,6 @@
 # AOL in Blood
 
-America Online, circa 1998, rebuilt with a server written in [Blood](https://github.com/anomalyco/blood). Pick a screen name, click SIGN ON, and listen to the modem.
+America Online, circa 1998, written in [Blood](https://github.com/anomalyco/blood). Pick a screen name, click SIGN ON, and listen to the modem.
 
 [![Welcome screen. Click to open the demo video.](docs/welcome.png)](docs/demo.mp4)
 
@@ -16,6 +16,15 @@ It dials the number you enter, so the touch tones are the right ones. The connec
 
 ![Spectrogram of the synthesized call](docs/spectrogram.png)
 
+## How it works
+
+One Blood codebase builds two programs:
+
+- **In the browser:** the windows, menus, dialing, mail, messages and chat compile to WebAssembly. Blood holds all the state and draws every screen.
+- **On your computer:** a small native server keeps the mailbox and synthesizes the sound.
+
+Browsers do not let WebAssembly touch the page directly, so `web/loader.js` passes clicks and keys in and puts the finished page on screen. It has no AOL behavior in it. The colors and bevels are plain CSS.
+
 ## What's inside
 
 - Sign-on screen with setup, access numbers and the three-panel connection screen
@@ -28,12 +37,12 @@ It dials the number you enter, so the touch tones are the right ones. The connec
 
 ## Run it
 
-You need Blood 0.0.27 and Clang 16 or newer.
+You need Blood 0.0.27, Clang 16 or newer, and `wasm-ld` (the `lld` package).
 
 ```sh
 git clone https://github.com/jwaynelowry/aol-blood
 cd aol-blood
-blood build
+./build.sh
 ./aol_blood
 ```
 
@@ -51,11 +60,16 @@ Run the tests with `blood test`. One of them decodes the touch tones back out of
 
 | File | Job |
 |---|---|
+| `desk.blood` | Windows, menus, dialing, mail, messages, chat: all behavior |
+| `pages.blood` | Draws each screen |
+| `icons.blood` | Icons and the connection screen artwork |
+| `client.blood` | The WebAssembly entry points |
 | `modem.blood` | Modem call and program sounds |
 | `online.blood` | Mail, buddies, chat, channels, keywords |
 | `main.blood` | HTTP server and saved state |
 | `aol_tests.blood` | Tests |
-| `web/` | Windows and icons, in plain HTML, CSS and JavaScript |
+| `ui_tests.blood` | Tests for the interface |
+| `web/` | Page shell, styles, the JavaScript loader and voice clips |
 
 Everything runs on your computer. The people and replies are scripted, the password box is only for show, and the server listens on localhost only.
 

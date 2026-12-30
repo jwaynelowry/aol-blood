@@ -1,0 +1,1210 @@
+namespace aol_blood.ui
+
+// The whole client: windows, menus, dialing, mail, messages and chat.
+//
+// It runs in the browser as WebAssembly. The loader sends one Event at a time
+// to `step`, which changes the App and answers with a Reply: the new page and
+// a few commands (play a sound, call the server, move the focus).
+
+@derive(std.Json)
+pub struct Event {
+    pub kind: str,
+    /// What was hit: the action, the drag handle, the input or the request.
+    pub id: str = "",
+    pub value: str = "",
+    pub key: str = "",
+    pub ctrl: bool = false,
+    pub shift: bool = false,
+    pub status: u64 = 0,
+    /// Local wall clock in milliseconds since 1970.
+    pub now: i64 = 0,
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// The box of the element that was hit, for placing menus.
+    pub left: f64 = 0.0,
+    pub top: f64 = 0.0,
+    pub bottom: f64 = 0.0,
+    /// The browser window and the workspace inside it.
+    pub vw: f64 = 0.0,
+    pub vh: f64 = 0.0,
+    pub mw: f64 = 0.0,
+    pub mh: f64 = 0.0,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Cmd {
+    pub op: str,
+    pub a: str = "",
+    pub b: str = "",
+    pub c: str = "",
+    pub d: str = "",
+}
+
+@derive(std.Json)
+pub struct Reply {
+    /// Empty when nothing on screen changed.
+    pub html: str,
+    pub cmds: Vec<Cmd>,
+    /// Milliseconds until the next tick is wanted.
+    pub wake: i64,
+    pub prevent: bool,
+    /// True while a window is being dragged.
+    pub grab: bool,
+}
+
+/// What the browser remembers between visits.
+@derive(std.Json)
+pub struct Setup {
+    pub number: str = "555-2368",
+    pub speed: u64 = 28800,
+    pub waiting: bool = false,
+    pub sound: bool = true,
+}
+
+@derive(Copy, std.Eq)
+pub enum Pane { SignOn, Dial, Welcome, Channels, Channel, Mail, Read, Write, Buddies, Im, Chat, Weather, Quotes, Download, Web, Home, Modem, Help, Dialog }
+
+@derive(Copy, std.Eq)
+pub enum Ask { Nothing, Setup, Access, SignOff, Exit, Keyword, NewIm, Idle }
+
+@derive(Copy, std.Eq)
+pub enum Anchor { Free, Middle, Right }
+
+pub struct Said {
+    pub who: str,
+    pub text: str,
+    /// CSS class: me, them or host.
+    pub class: str,
+}
+
+pub struct Win {
+    pub id: str,
+    pub pane: Pane,
+    pub title: str,
+    pub icon: str = "logo",
+    pub w: f64,
+    pub h: f64,
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub anchor: Anchor = .Free,
+    pub z: u64 = 0,
+    pub mini: bool = false,
+    pub mx: f64 = 0.0,
+    pub my: f64 = 0.0,
+    pub maxed: bool = false,
+    /// Fixed windows cannot be resized, minimized or maximized.
+    pub fixed: bool = false,
+    pub modal: bool = false,
+    /// Per-window state. Each pane uses only what it needs.
+    pub arg: str = "",
+    pub text: str = "",
+    pub at: i64 = 0,
+    pub sel: u64 = 0,
+    pub log: Vec<Said> = [],
+    pub mail: Option<aol_blood.online.Mail> = .None,
+    pub ask: Ask = .Nothing,
+    pub buttons: Vec<str> = [],
+}
+
+pub enum Due {
+    Incoming { who: str, text: str }
+    Presence { who: str, on: bool }
+    ChatSay { who: str, text: str }
+    ChatTick
+    MailCheck
+    MailVoice
+}
+
+pub struct Timer {
+    pub at: i64,
+    pub due: Due,
+}
+
+pub struct Popup {
+    pub menu: str,
+    pub x: f64,
+    pub y: f64,
+    pub up: bool,
+}
+
+pub struct Drag {
+    pub id: str,
+    pub sizing: bool,
+    pub x: f64,
+    pub y: f64,
+}
+
+pub struct App {
+    pub now: i64 = 0,
+    pub vw: f64 = 1024.0,
+    pub vh: f64 = 768.0,
+    pub mw: f64 = 0.0,
+    pub mh: f64 = 0.0,
+    pub setup: Setup = Setup {},
+    pub state: aol_blood.online.State = aol_blood.online.State {},
+    pub online: bool = false,
+    pub shown: bool = true,
+    pub off: bool = false,
+    pub wins: Vec<Win> = [],
+    pub top: u64 = 10,
+    pub cascade: u64 = 0,
+    pub serial: u64 = 0,
+    pub fields: Map<str, str> = Map.new(),
+    pub timers: Vec<Timer> = [],
+    pub popup: Option<Popup> = .None,
+    pub drag: Option<Drag> = .None,
+    pub away: Vec<str> = [],
+    pub buddy: str = "",
+    pub fresh: str = "",
+    pub sign_error: str = "",
+    pub busy: bool = false,
+    /// When the modem sound started, or 0 while it loads.
+    pub dial_at: i64 = 0,
+    pub dial_length: i64 = 0,
+    pub chat_line: u64 = 0,
+    pub said_at: i64 = 0,
+    pub active_at: i64 = 0,
+    pub seed: u64 = 1,
+    pub cmds: Vec<Cmd> = [],
+    pub prevent: bool = false,
+    pub html: str = "",
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+/// Splits "verb:rest" at the first colon.
+pub fn cut(line: str) -> (str, str) {
+    let i: u64 = line.find(":") ?? line.len()
+    if i == line.len() { return (line.clone(), "") }
+    (line[..i].clone(), line[i + 1..].clone())
+}
+
+fn cmd(mut a: App, op: str, x: str, y: str) {
+    a.cmds.push(Cmd { op: op.clone(), a: x.clone(), b: y.clone() })
+}
+
+fn send(mut a: App, method: str, path: str, body: str, tag: str) {
+    a.cmds.push(Cmd { op: "fetch", a: method.clone(), b: "/api/$path", c: body.clone(), d: tag.clone() })
+}
+
+fn focus(mut a: App, id: str) { cmd(mut a, "focus", id, "") }
+fn say(mut a: App, name: str) { cmd(mut a, "play", name, "/assets/voice/$name.wav") }
+fn effect(mut a: App, name: str) { cmd(mut a, "play", "fx-$name", "/audio/fx/$name") }
+fn later(mut a: App, ms: i64, move due: Due) { a.timers.push(Timer { at: a.now + ms, due: due }) }
+
+pub fn field(a: App, id: str) -> str { a.fields.get(id) ?? "" }
+
+/// Changes a field in the model and in the page.
+fn set_field(mut a: App, id: str, text: str) {
+    a.fields.insert(id.clone(), text.clone())
+    cmd(mut a, "value", id, text)
+}
+
+pub fn digits(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c >= '0' && c <= '9' { out.push_byte(c) }
+    }
+    out
+}
+
+/// Keeps what belongs in a phone number.
+pub fn phone_text(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if (c >= '0' && c <= '9') || c == '(' || c == ')' || c == '-' || c == ' ' { out.push_byte(c) }
+    }
+    if digits(out).is_empty() { "555-2368" } else { out.trim() }
+}
+
+fn dial_query(a: App) -> str {
+    let first: str = if a.setup.waiting { "70" } else { "" }
+    "number=$first${digits(a.setup.number)}&speed=${a.setup.speed}"
+}
+
+pub fn unread(st: aol_blood.online.State) -> u64 {
+    let n: u64 = 0
+    for m in st.mail { if m.folder == "inbox" && !m.read { n += 1 } }
+    n
+}
+
+pub fn is_on(a: App, name: str) -> bool {
+    for b in aol_blood.online.buddies() {
+        if b.name == name { return b.online && !a.away.contains(name) }
+    }
+    false
+}
+
+/// The buddy with this screen name, spelled the way they spell it.
+fn buddy_name(name: str) -> Option<str> {
+    let want: str = aol_blood.online.fold_name(name)
+    for b in aol_blood.online.buddies() {
+        if aol_blood.online.fold_name(b.name) == want { return .Some(b.name.clone()) }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Windows
+// ---------------------------------------------------------------------------
+
+@derive(Copy, std.Eq)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+fn low(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+fn high(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+pub fn find_win(a: App, id: str) -> Option<u64> {
+    for i in 0..a.wins.len() { if a.wins[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Modal windows always sit above ordinary ones.
+pub fn depth(w: Win) -> u64 { if w.modal { w.z + 100_000 } else { w.z } }
+
+pub fn front(a: App) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..a.wins.len() {
+        if best is .Some(b) && depth(a.wins[b]) >= depth(a.wins[i]) { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+fn modal_open(a: App) -> bool {
+    for w in a.wins { if w.modal { return true } }
+    false
+}
+
+/// Where a window is drawn. It always stays inside the workspace.
+pub fn place(a: App, win: Win) -> Rect {
+    let w: f64 = if win.mini { 160.0 } else { low(win.w, a.mw) }
+    let h: f64 = if win.mini { 24.0 } else { low(win.h, a.mh) }
+    if win.maxed && !win.mini { return Rect { x: 0.0, y: 0.0, w: a.mw, h: a.mh } }
+    let x: f64 = win.x
+    let y: f64 = win.y
+    if win.mini {
+        x = win.mx
+        y = win.my
+    } else if win.anchor == .Middle {
+        x = (a.mw - w) / 2.0
+        y = (a.mh - h) / 2.4
+    } else if win.anchor == .Right {
+        x = a.mw - w + win.x
+    }
+    Rect { x: high(0.0, low(x, a.mw - w)), y: high(0.0, low(y, a.mh - h)), w: w, h: h }
+}
+
+/// How much the 1998-sized page is enlarged to suit today's screens.
+pub fn zoom(a: App) -> f64 {
+    if a.vw < 1024.0 { return high(0.8, low(1.0, a.vw / 800.0)) }
+    low(2.2, high(1.0, low(a.vw / 1024.0, a.vh / 740.0)))
+}
+
+fn raise(mut a: App, id: str) {
+    let .Some(i) = find_win(a, id) else { return }
+    a.wins[i].mini = false
+    a.top += 1
+    a.wins[i].z = a.top
+}
+
+/// Opens a window on top. When it is already open it only comes forward.
+/// Returns false in that case.
+fn open(mut a: App, move w: Win) -> bool {
+    if find_win(a, w.id) is .Some(_) {
+        raise(mut a, w.id)
+        return false
+    }
+    if w.anchor == .Free && w.x == 0.0 && w.y == 0.0 {
+        w.x = 40.0 + a.cascade.to_f64() * 24.0
+        w.y = 20.0 + a.cascade.to_f64() * 22.0
+        a.cascade = (a.cascade + 1) % 6
+    }
+    a.top += 1
+    w.z = a.top
+    a.wins.push(move w)
+    true
+}
+
+/// Removes a window and what was typed in it.
+fn drop_win(mut a: App, id: str) {
+    let gone: str = id.clone()
+    a.wins.retain { w => w.id != gone }
+    let old: Vec<str> = []
+    for k in a.fields.keys() { if k.starts_with("$gone-") { old.push(k.clone()) } }
+    for k in old { let _ = a.fields.remove(k) }
+}
+
+fn close(mut a: App, id: str) {
+    if find_win(a, id) is .None { return }
+    drop_win(mut a, id)
+    if id == "dial" {
+        cmd(mut a, "stop", "dial", "")
+        a.dial_at = 0
+        sign_on_window(mut a, "Sign On")
+    }
+    if id == "modem" { cmd(mut a, "stop", "modem", "") }
+}
+
+fn minimize(mut a: App, id: str) {
+    let .Some(i) = find_win(a, id) else { return }
+    if a.wins[i].mini {
+        raise(mut a, id)
+        return
+    }
+    let slot: f64 = 0.0
+    for w in a.wins { if w.mini { slot += 164.0 } }
+    a.wins[i].mini = true
+    a.wins[i].mx = slot
+    a.wins[i].my = a.mh
+    a.wins[i].z = 1
+}
+
+fn maximize(mut a: App, id: str) {
+    let .Some(i) = find_win(a, id) else { return }
+    if a.wins[i].fixed { return }
+    if a.wins[i].mini {
+        raise(mut a, id)
+        return
+    }
+    a.wins[i].maxed = !a.wins[i].maxed
+}
+
+/// Send the front window to the back, or bring the back one forward.
+fn cycle(mut a: App, forward: bool) {
+    if a.wins.len() < 2 { return }
+    if forward {
+        let back: u64 = 0
+        for i in 0..a.wins.len() { if depth(a.wins[i]) < depth(a.wins[back]) { back = i } }
+        let id: str = a.wins[back].id.clone()
+        raise(mut a, id)
+    } else if front(a) is .Some(i) {
+        for w in mut a.wins { w.z += 1 }
+        a.top += 1
+        a.wins[i].z = 1
+    }
+}
+
+fn dialog(mut a: App, title: str, text: str, move buttons: Vec<str>, icon: str, ask: Ask) {
+    a.serial += 1
+    let id: str = "dlg${a.serial}"
+    if ask == .Keyword { a.fields.insert("ask-keyword", "") }
+    if ask == .NewIm { a.fields.insert("ask-im", "") }
+    let height: f64 = if ask == .Setup { 170.0 } else { 146.0 }
+    let _ = open(mut a, Win { id: id.clone(), pane: .Dialog, title: title.clone(), icon: icon.clone(), w: 330.0, h: height, anchor: .Middle, fixed: true, modal: true, text: text.clone(), ask: ask, buttons: buttons })
+    let first: str = match ask {
+        .Setup => "ask-number",
+        .Access => "ask-access",
+        .Keyword => "ask-keyword",
+        .NewIm => "ask-im",
+        _ => "$id-0",
+    }
+    focus(mut a, first)
+}
+
+fn note(mut a: App, title: str, text: str, icon: str) { dialog(mut a, title, text, ["OK"], icon, .Nothing) }
+
+fn complain(mut a: App, title: str, text: str) {
+    if a.online { effect(mut a, "error") }
+    note(mut a, title, text, "alert")
+}
+
+// ---------------------------------------------------------------------------
+// Signing on and off
+// ---------------------------------------------------------------------------
+
+fn sign_on_window(mut a: App, title: str) {
+    a.busy = false
+    a.sign_error = ""
+    let name: str = a.state.screen_name.clone()
+    a.fields.insert("signon-name", name)
+    let _ = open(mut a, Win { id: "signon", pane: .SignOn, title: title.clone(), w: 540.0, h: 320.0, anchor: .Middle })
+}
+
+fn store_setup(mut a: App) {
+    let text: str = std.json.encode(a.setup)
+    cmd(mut a, "store", "aolSetup", text)
+}
+
+fn set_volume(mut a: App) {
+    let level: str = if a.setup.sound { "0.8" } else { "0" }
+    cmd(mut a, "volume", level, "")
+}
+
+fn sign_on(mut a: App) {
+    if a.busy { return }
+    a.busy = true
+    a.sign_error = ""
+    let body: str = std.json.encode(aol_blood.SignOnReq { screen_name: field(a, "signon-name") })
+    send(mut a, "POST", "signon", body, "signon")
+}
+
+fn dial(mut a: App) {
+    drop_win(mut a, "signon")
+    a.dial_at = 0
+    let q: str = dial_query(a)
+    let call = aol_blood.modem.call(digits(a.setup.number), a.setup.speed, false)
+    a.dial_length = call.plan.length_ms.to_i64()
+    let _ = open(mut a, Win { id: "dial", pane: .Dial, title: "America Online", w: 420.0, h: 276.0, anchor: .Middle, fixed: true })
+    // The clock starts when the loader reports that the sound is playing.
+    cmd(mut a, "play", "dial", "/audio/dial.wav?$q")
+}
+
+fn signed_on(mut a: App) {
+    drop_win(mut a, "dial")
+    a.dial_at = 0
+    a.online = true
+    a.away = []
+    a.fresh = ""
+    a.buddy = ""
+    a.active_at = a.now
+    channels_window(mut a)
+    buddies_window(mut a)
+    welcome_window(mut a)
+    say(mut a, "welcome")
+    later(mut a, 26000, .Incoming { who: "SkaterDude82", text: "yo u there??" })
+    later(mut a, 48000, .Presence { who: "Neo2Matrix", on: false })
+    later(mut a, 75000, .Presence { who: "Neo2Matrix", on: true })
+}
+
+fn sign_off(mut a: App) {
+    a.online = false
+    a.timers = []
+    a.wins = []
+    a.fields = Map.new()
+    set_field(mut a, "address", "")
+    a.popup = .None
+    cmd(mut a, "stop", "modem", "")
+    sign_on_window(mut a, "Goodbye from America Online!")
+    say(mut a, "goodbye")
+}
+
+fn show_app(mut a: App) {
+    a.shown = true
+    if a.wins.is_empty() && !a.online { sign_on_window(mut a, "Sign On") }
+}
+
+fn hide_app(mut a: App) {
+    cmd(mut a, "stop", "dial", "")
+    a.dial_at = 0
+    a.wins = []
+    a.shown = false
+}
+
+// ---------------------------------------------------------------------------
+// Opening each area
+// ---------------------------------------------------------------------------
+
+fn welcome_window(mut a: App) {
+    let title: str = "Welcome, ${a.state.screen_name}!"
+    let _ = open(mut a, Win { id: "welcome", pane: .Welcome, title: title, w: 560.0, h: 372.0, anchor: .Middle })
+}
+
+fn channels_window(mut a: App) {
+    let _ = open(mut a, Win { id: "channels", pane: .Channels, title: "Channels", icon: "channels", w: 380.0, h: 300.0, x: 8.0, y: 8.0 })
+}
+
+fn buddies_window(mut a: App) {
+    let _ = open(mut a, Win { id: "buddies", pane: .Buddies, title: "Buddy List", icon: "buddy", w: 172.0, h: 300.0, x: -8.0, y: 8.0, anchor: .Right })
+}
+
+fn channel_window(mut a: App, id: str) {
+    let .Some(c) = aol_blood.online.find_channel(id) else { return }
+    let _ = open(mut a, Win { id: "ch-$id", pane: .Channel, title: c.title.clone(), icon: "channels", w: 520.0, h: 340.0, arg: id.clone() })
+}
+
+fn mail_window(mut a: App) {
+    let title: str = "${a.state.screen_name}'s Online Mailbox"
+    if open(mut a, Win { id: "mail", pane: .Mail, title: title, icon: "mailcenter", w: 500.0, h: 300.0, arg: "new" }) { focus(mut a, "mail-list") }
+}
+
+fn write_window(mut a: App, to: str, subject: str, text: str) {
+    a.serial += 1
+    let id: str = "write${a.serial}"
+    a.fields.insert("$id-to", to.clone())
+    a.fields.insert("$id-subject", subject.clone())
+    a.fields.insert("$id-body", text.clone())
+    let _ = open(mut a, Win { id: id.clone(), pane: .Write, title: "Write Mail", icon: "write", w: 470.0, h: 330.0 })
+    let first: str = if to.is_empty() { "$id-to" } else { "$id-body" }
+    focus(mut a, first)
+}
+
+fn reply_to(mut a: App, m: aol_blood.online.Mail) {
+    let re: bool = std.text.ascii_lower_str(m.subject).starts_with("re:")
+    let subject: str = if re { m.subject.clone() } else { "Re: ${m.subject}" }
+    write_window(mut a, m.from, subject, "")
+}
+
+fn read_window(mut a: App, m: aol_blood.online.Mail) {
+    let _ = open(mut a, Win { id: "read-${m.id}", pane: .Read, title: m.subject.clone(), icon: "read", w: 470.0, h: 330.0, mail: .Some(m.clone()) })
+    if !m.read { send(mut a, "POST", "mail/${m.id}/read", "{}", "mail") }
+}
+
+fn im_window(mut a: App, who: str, incoming: bool) {
+    let way: str = if incoming { "From" } else { "To" }
+    let _ = open(mut a, Win { id: "im-$who", pane: .Im, title: "Instant Message $way: $who", icon: "im", w: 330.0, h: 270.0, arg: who.clone() })
+    if !incoming { focus(mut a, "im-$who-box") }
+}
+
+fn chat_window(mut a: App) {
+    let room = aol_blood.online.room()
+    let hello = Said { who: "OnlineHost", text: "*** You are in \"${room.name}\". ***", class: "host" }
+    if !open(mut a, Win { id: "chat", pane: .Chat, title: room.name.clone(), icon: "chat", w: 520.0, h: 320.0, log: [hello] }) { return }
+    focus(mut a, "chat-box")
+    a.said_at = 0
+    a.timers.retain { t => !(t.due is .ChatTick) }
+    later(mut a, 1200, .ChatTick)
+}
+
+fn web_window(mut a: App, address: str) {
+    if address.is_empty() {
+        let _ = open(mut a, Win { id: "home", pane: .Home, title: "~*~ AnGeL's HoMePaGe ~*~", icon: "internet", w: 500.0, h: 350.0, log: [
+            Said { who: "SkaterDude82", text: "sweet page. sign mine", class: "them" },
+            Said { who: "Neo2Matrix", text: "view source is more interesting than the page", class: "them" },
+        ] })
+        return
+    }
+    let low_text: str = std.text.ascii_lower_str(address)
+    let full: str = if low_text.starts_with("http://") || low_text.starts_with("https://") { address.clone() } else { "http://$address" }
+    let _ = open(mut a, Win { id: "web-$full", pane: .Web, title: address.clone(), icon: "internet", w: 500.0, h: 350.0, arg: full })
+}
+
+fn simple(mut a: App, id: str, pane: Pane, title: str, icon: str, w: f64, h: f64) {
+    let _ = open(mut a, Win { id: id.clone(), pane: pane, title: title.clone(), icon: icon.clone(), w: w, h: h })
+}
+
+fn go_keyword(mut a: App, text: str) {
+    let d = aol_blood.online.keyword(text)
+    if d.kind != "none" {
+        go(mut a, d.kind, d.arg)
+    } else if !d.arg.is_empty() {
+        complain(mut a, "Keyword", "Sorry, the keyword \"${d.arg}\" was not found.\nTry GAMES, NEWS, WEATHER, CHAT or MAIL.")
+    }
+}
+
+/// Opens an area by name. Keywords, menus, the toolbar and links all end up here.
+fn go(mut a: App, kind: str, arg: str) {
+    match kind {
+        "mail" => mail_window(mut a),
+        "write" => write_window(mut a, "", "", ""),
+        "im" => dialog(mut a, "Send Instant Message", "To (screen name):", ["OK", "Cancel"], "im", .NewIm),
+        "buddies" => buddies_window(mut a),
+        "chat" => chat_window(mut a),
+        "welcome" => welcome_window(mut a),
+        "channels" => channels_window(mut a),
+        "channel" => channel_window(mut a, arg),
+        "weather" => simple(mut a, "weather", .Weather, "Weather", "weather", 380.0, 270.0),
+        "quotes" => simple(mut a, "quotes", .Quotes, "Quotes & Portfolios", "quotes", 400.0, 250.0),
+        "download" => simple(mut a, "download", .Download, "Download Manager", "download", 400.0, 230.0),
+        "help" => simple(mut a, "help", .Help, "Member Services Online Help", "help", 400.0, 300.0),
+        "modem" => simple(mut a, "modem", .Modem, "Modem", "modem", 330.0, 330.0),
+        "web" => web_window(mut a, arg),
+        "signoff" => {
+            let q: str = "Are you sure you want to sign off, ${a.state.screen_name}?"
+            dialog(mut a, "Sign Off", q, ["Yes", "No"], "help", .SignOff)
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Messages and chat
+// ---------------------------------------------------------------------------
+
+fn post(mut a: App, id: str, who: str, text: str, class: str) {
+    let .Some(i) = find_win(a, id) else { return }
+    a.wins[i].log.push(Said { who: who.clone(), text: text.clone(), class: class.clone() })
+    // Your own line always scrolls into view.
+    if class == "me" { cmd(mut a, "bottom", "$id-log", "") }
+}
+
+fn incoming(mut a: App, who: str, text: str) {
+    if find_win(a, "im-$who") is .None { im_window(mut a, who, true) }
+    post(mut a, "im-$who", who, text, "them")
+    effect(mut a, "im")
+}
+
+/// Takes the text out of a message box, or returns "" when there is none.
+fn take_text(mut a: App, id: str) -> str {
+    let text: str = field(a, id).trim()
+    if !text.is_empty() { set_field(mut a, id, "") }
+    focus(mut a, id)
+    text
+}
+
+fn send_im(mut a: App, who: str) {
+    let text: str = take_text(mut a, "im-$who-box")
+    if text.is_empty() { return }
+    if !is_on(a, who) {
+        complain(mut a, "America Online", "$who is not currently signed on.")
+        return
+    }
+    let me: str = a.state.screen_name.clone()
+    post(mut a, "im-$who", me, text, "me")
+    effect(mut a, "send")
+    for l in aol_blood.online.im_replies(who, text) {
+        later(mut a, l.delay_ms.to_i64(), .Incoming { who: l.who.clone(), text: l.text.clone() })
+    }
+}
+
+fn send_chat(mut a: App) {
+    let text: str = take_text(mut a, "chat-box")
+    if text.is_empty() { return }
+    let me: str = a.state.screen_name.clone()
+    post(mut a, "chat", me, text, "me")
+    a.said_at = a.now
+    for l in aol_blood.online.chat_replies(me, text) {
+        later(mut a, l.delay_ms.to_i64(), .ChatSay { who: l.who.clone(), text: l.text.clone() })
+    }
+}
+
+fn chat_tick(mut a: App) {
+    if find_win(a, "chat") is .None { return }
+    // Leave a gap after the member speaks so replies land next to their line.
+    if a.now - a.said_at > 4500 {
+        let l = aol_blood.online.chatter(a.chat_line)
+        a.chat_line += 1
+        post(mut a, "chat", l.who, l.text, "them")
+    }
+    a.seed = a.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    later(mut a, 2800 + ((a.seed >> 33) % 3200).to_i64(), .ChatTick)
+}
+
+fn profile(mut a: App, name: str) {
+    let text: str = "This member has not created a profile."
+    for b in aol_blood.online.buddies() { if b.name == name { text = b.profile.clone() } }
+    note(mut a, "Member Profile", "Screen Name: $name\n$text", "myaol")
+}
+
+// ---------------------------------------------------------------------------
+// Mail
+// ---------------------------------------------------------------------------
+
+/// The rows of one mailbox tab.
+pub fn mail_rows(a: App, tab: str) -> Vec<aol_blood.online.Mail> {
+    a.state.mail.filter { m => if tab == "sent" { m.folder == "sent" } else { m.folder == "inbox" && m.read == (tab == "old") } }
+}
+
+/// The selected row, or the first one when the selection is gone.
+pub fn selected(a: App, w: Win) -> Option<aol_blood.online.Mail> {
+    let rows = mail_rows(a, w.arg)
+    for m in rows { if m.id == w.sel { return .Some(m.clone()) } }
+    rows.get_cloned(0)
+}
+
+fn chosen_mail(a: App) -> Option<aol_blood.online.Mail> {
+    let .Some(i) = find_win(a, "mail") else { return .None }
+    selected(a, a.wins[i])
+}
+
+fn move_selection(mut a: App, down: bool) {
+    let .Some(i) = find_win(a, "mail") else { return }
+    let rows = mail_rows(a, a.wins[i].arg)
+    let .Some(now) = selected(a, a.wins[i]) else { return }
+    let at: u64 = rows.find_index({ m => m.id == now.id }) ?? 0
+    if down && at + 1 < rows.len() { at += 1 }
+    if !down && at > 0 { at -= 1 }
+    a.wins[i].sel = rows[at].id
+}
+
+fn send_mail(mut a: App, id: str) {
+    let body: str = std.json.encode(aol_blood.MailReq { to: field(a, "$id-to"), subject: field(a, "$id-subject"), body: field(a, "$id-body"), date: short_date(a.now) })
+    send(mut a, "POST", "mail", body, "send:$id")
+}
+
+/// Takes the server's mailbox. New arrivals stay hidden until the next mail check,
+/// so an answer never shows up in the same instant the question is sent.
+fn take_state(mut a: App, text: str, show_new: bool) -> bool {
+    let st = std.json.decode<aol_blood.online.State>(text) catch { std.json.Bad { .. } => return false }
+    if !show_new {
+        let known: Vec<u64> = [m.id for m in a.state.mail]
+        st.mail.retain { m => m.folder == "sent" || known.contains(m.id) }
+    }
+    a.state = st
+    true
+}
+
+fn error_text(e: Event) -> str {
+    let bad = std.json.decode<aol_blood.ErrorResp>(e.value) catch { std.json.Bad { .. } => return "The service is not responding." }
+    bad.error
+}
+
+fn answered(mut a: App, e: Event) {
+    let (tag, arg) = cut(e.id)
+    let ok: bool = e.status == 200
+    if tag == "start" {
+        if ok { let _ = take_state(mut a, e.value, true) }
+        if a.wins.is_empty() && a.shown { sign_on_window(mut a, "Sign On") }
+        return
+    }
+    if tag == "signon" {
+        a.busy = false
+        if find_win(a, "signon") is .None { return }
+        if ok && take_state(mut a, e.value, true) {
+            dial(mut a)
+        } else {
+            a.sign_error = error_text(e)
+            focus(mut a, "signon-name")
+        }
+        return
+    }
+    if !a.online { return }
+    if tag == "check" {
+        let before: u64 = unread(a.state)
+        if ok && take_state(mut a, e.value, true) && unread(a.state) > before { say(mut a, "mail") }
+        return
+    }
+    if !ok || !take_state(mut a, e.value, false) {
+        complain(mut a, "America Online", error_text(e))
+        return
+    }
+    if tag == "send" {
+        close(mut a, arg)
+        note(mut a, "America Online", "Your mail has been sent.", "read")
+        later(mut a, 9000, .MailCheck)
+    }
+    if tag == "delete" { close(mut a, "read-$arg") }
+}
+
+// ---------------------------------------------------------------------------
+// Dialog answers
+// ---------------------------------------------------------------------------
+
+fn answer(mut a: App, id: str, button: str) {
+    let .Some(i) = find_win(a, id) else { return }
+    let ask: Ask = a.wins[i].ask
+    let number: str = field(a, "ask-number")
+    let access: str = field(a, "ask-access")
+    let word: str = field(a, "ask-keyword")
+    let who: str = field(a, "ask-im").trim()
+    let waiting: bool = !field(a, "ask-waiting").is_empty()
+    let speaker: bool = !field(a, "ask-speaker").is_empty()
+    drop_win(mut a, id)
+    let yes: bool = button == "OK" || button == "Yes" || button == "Go" || button == "Select"
+    if ask == .Idle {
+        if button == "No" { sign_off(mut a) }
+        return
+    }
+    if !yes { return }
+    match ask {
+        .Setup => {
+            a.setup.number = phone_text(number)
+            a.setup.waiting = waiting
+            a.setup.sound = speaker
+            set_volume(mut a)
+            store_setup(mut a)
+        }
+        .Access => {
+            a.setup.number = access
+            store_setup(mut a)
+        }
+        .SignOff => sign_off(mut a),
+        .Exit => {
+            sign_off(mut a)
+            hide_app(mut a)
+        }
+        .Keyword => go_keyword(mut a, word),
+        .NewIm => {
+            if who.is_empty() { return }
+            if buddy_name(who) is .Some(name) && is_on(a, name) {
+                im_window(mut a, name, false)
+            } else {
+                complain(mut a, "America Online", "$who is not currently signed on.")
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+pub fn is_top_menu(name: str) -> bool {
+    match name {
+        "File" | "Edit" | "Window" | "Sign Off" | "Help" => true,
+        _ => false,
+    }
+}
+
+fn open_menu(mut a: App, name: str, e: Event) {
+    let z: f64 = zoom(a)
+    let up: bool = name == "Start"
+    let y: f64 = if up { (a.vh - e.top) / z } else { e.bottom / z }
+    a.popup = .Some(Popup { menu: name.clone(), x: e.left / z, y: y, up: up })
+}
+
+/// Everything a click can do. Actions are written in the page as "verb:argument".
+fn act(mut a: App, line: str, e: Event) {
+    let (verb, arg) = cut(line)
+    match verb {
+        "go" => {
+            let (kind, rest) = cut(arg)
+            go(mut a, kind, rest)
+        }
+        "menu" => {
+            if a.popup is .Some(p) && p.menu == arg { a.popup = .None } else { open_menu(mut a, arg, e) }
+        }
+        "pick" => {
+            a.popup = .None
+            act(mut a, arg, e)
+        }
+        "close" => close(mut a, arg),
+        "min" => minimize(mut a, arg),
+        "max" => maximize(mut a, arg),
+        "show" => raise(mut a, arg),
+        "close-all" => {
+            let ids: Vec<str> = [w.id.clone() for w in a.wins]
+            for id in ids { close(mut a, id) }
+        }
+        "answer" => {
+            let (id, button) = cut(arg)
+            answer(mut a, id, button)
+        }
+        "nav-back" => cycle(mut a, false),
+        "nav-next" => cycle(mut a, true),
+        "nav-stop" => {
+            if front(a) is .Some(i) {
+                let id: str = a.wins[i].id.clone()
+                close(mut a, id)
+            }
+        }
+        "address" => {
+            let text: str = field(a, "address")
+            set_field(mut a, "address", "")
+            go_keyword(mut a, text)
+        }
+        "keyword" => dialog(mut a, "Keyword", "To go directly to an area, type its keyword and click Go.", ["Go", "Cancel"], "key", .Keyword),
+        "signon" => sign_on(mut a),
+        "setup" => {
+            let number: str = a.setup.number.clone()
+            let waiting: str = if a.setup.waiting { "1" } else { "" }
+            let speaker: str = if a.setup.sound { "1" } else { "" }
+            a.fields.insert("ask-number", number)
+            a.fields.insert("ask-waiting", waiting)
+            a.fields.insert("ask-speaker", speaker)
+            dialog(mut a, "Network & Modem Setup", "", ["OK", "Cancel"], "modem", .Setup)
+        }
+        "access" => {
+            a.fields.insert("ask-access", "555-2368")
+            dialog(mut a, "Access Numbers", "Pick a local number to avoid long distance charges.", ["Select", "Cancel"], "modem", .Access)
+        }
+        "link" => {
+            let target: str = aol_blood.online.link_target(arg)
+            if target.is_empty() {
+                note(mut a, arg, "$arg is being updated.\nPlease check back after 6 p.m., when rates are lower.", "info")
+            } else {
+                go(mut a, target, "")
+            }
+        }
+        "tab" => {
+            if find_win(a, "mail") is .Some(i) {
+                a.wins[i].arg = arg
+                a.wins[i].sel = 0
+            }
+        }
+        "row" => {
+            if find_win(a, "mail") is .Some(i) { a.wins[i].sel = std.num.parse_u64(arg) ?? 0 }
+        }
+        "mail-read" => { if chosen_mail(a) is .Some(m) { read_window(mut a, m) } }
+        "mail-reply" => { if chosen_mail(a) is .Some(m) { reply_to(mut a, m) } }
+        "mail-delete" => { if chosen_mail(a) is .Some(m) { send(mut a, "DELETE", "mail/${m.id}", "", "delete:${m.id}") } }
+        "reply" | "forward" | "delete" => {
+            let .Some(i) = find_win(a, arg) else { return }
+            let .Some(m) = a.wins[i].mail.clone() else { return }
+            if verb == "reply" { reply_to(mut a, m) }
+            if verb == "forward" { write_window(mut a, "", "Fwd: ${m.subject}", "\n\n----- Forwarded Message -----\n${m.body}") }
+            if verb == "delete" { send(mut a, "DELETE", "mail/${m.id}", "", "delete:${m.id}") }
+        }
+        "send" => send_mail(mut a, arg),
+        "buddy" => { a.buddy = arg }
+        "buddy-im" | "buddy-profile" => {
+            let who: str = a.buddy.clone()
+            if who.is_empty() || !is_on(a, who) {
+                note(mut a, "Buddy List", "Select a buddy first.", "info")
+            } else if verb == "buddy-im" {
+                im_window(mut a, who, false)
+            } else {
+                profile(mut a, who)
+            }
+        }
+        "im" => im_window(mut a, arg, false),
+        "im-send" => send_im(mut a, arg),
+        "chat-send" => send_chat(mut a),
+        "profile" => {
+            let who: str = if arg.is_empty() { a.state.screen_name.clone() } else { arg }
+            profile(mut a, who)
+        }
+        "guestbook" => {
+            let text: str = take_text(mut a, "home-box")
+            let me: str = a.state.screen_name.clone()
+            if !text.is_empty() { post(mut a, "home", me, text, "me") }
+        }
+        "download" => {
+            if find_win(a, "download") is .Some(i) && a.wins[i].at == 0 {
+                let name: str = field(a, "download-file")
+                a.wins[i].text = if name.is_empty() { "COOLCURS.ZIP" } else { name }
+                a.wins[i].at = a.now
+            }
+        }
+        "modem-play" => {
+            let q: str = dial_query(a)
+            cmd(mut a, "play", "modem", "/audio/dial.wav?$q")
+        }
+        "modem-stop" => cmd(mut a, "stop", "modem", ""),
+        "perks" => note(mut a, "Perks", "Congratulations! You have earned\n\n        50 FREE HOURS\n\nof the thing you are already using.", "perks"),
+        "about" => note(mut a, "About America Online", "America Online, circa 1998\nA fan-made tribute written in Blood.\nNot affiliated with or endorsed by AOL.", "logo"),
+        "copy" | "select-all" | "print" => cmd(mut a, verb, "", ""),
+        "mute" => {
+            a.setup.sound = !a.setup.sound
+            set_volume(mut a)
+            store_setup(mut a)
+        }
+        "app-show" => show_app(mut a),
+        "app-min" => { a.shown = false }
+        "app-task" => { if a.shown { a.shown = false } else { show_app(mut a) } }
+        "app-close" => {
+            if a.online {
+                let q: str = "Are you sure you want to sign off, ${a.state.screen_name}?"
+                dialog(mut a, "Sign Off", q, ["Yes", "No"], "help", .Exit)
+            } else {
+                hide_app(mut a)
+            }
+        }
+        "shutdown" => {
+            cmd(mut a, "volume", "0", "")
+            a.off = true
+        }
+        "reload" => cmd(mut a, "reload", "", ""),
+        _ => {}
+    }
+}
+
+/// While a message box is open only its own buttons and the desktop answer.
+fn blocked(a: App, line: str) -> bool {
+    if !modal_open(a) { return false }
+    let (verb, arg) = cut(line)
+    if verb == "pick" { return blocked(a, arg) }
+    match verb {
+        "answer" | "mute" | "app-min" | "app-task" | "app-show" | "shutdown" | "reload" => false,
+        "menu" => arg != "Start",
+        "close" => if find_win(a, arg) is .Some(i) { !a.wins[i].modal } else { true },
+        _ => true,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+fn pressed(mut a: App, e: Event) {
+    let (what, id) = cut(e.id)
+    if what != "popup" && what != "menu" { a.popup = .None }
+    if what == "win" { raise_keep(mut a, id) }
+    if what != "drag" && what != "size" { return }
+    raise_keep(mut a, id)
+    let .Some(i) = find_win(a, id) else { return }
+    if a.wins[i].maxed && !a.wins[i].mini { return }
+    // From here on the window sits where the user puts it.
+    let r: Rect = place(a, a.wins[i])
+    if a.wins[i].mini {
+        a.wins[i].mx = r.x
+        a.wins[i].my = r.y
+    } else {
+        a.wins[i].x = r.x
+        a.wins[i].y = r.y
+        a.wins[i].w = r.w
+        a.wins[i].h = r.h
+        a.wins[i].anchor = .Free
+    }
+    a.drag = .Some(Drag { id: id, sizing: what == "size", x: e.x, y: e.y })
+    a.prevent = true
+}
+
+/// Focuses a window without restoring it when it is minimized.
+fn raise_keep(mut a: App, id: str) {
+    let .Some(i) = find_win(a, id) else { return }
+    if a.wins[i].z == a.top { return }
+    a.top += 1
+    a.wins[i].z = a.top
+}
+
+fn dragged(mut a: App, e: Event) {
+    let .Some(d) = a.drag.clone() else { return }
+    let .Some(i) = find_win(a, d.id) else { return }
+    let z: f64 = zoom(a)
+    let dx: f64 = (e.x - d.x) / z
+    let dy: f64 = (e.y - d.y) / z
+    if d.sizing {
+        a.wins[i].w = high(180.0, a.wins[i].w + dx)
+        a.wins[i].h = high(110.0, a.wins[i].h + dy)
+    } else if a.wins[i].mini {
+        a.wins[i].mx += dx
+        a.wins[i].my += dy
+    } else {
+        a.wins[i].x += dx
+        a.wins[i].y += dy
+    }
+    a.drag = .Some(Drag { x: e.x, y: e.y, ..d })
+}
+
+fn key(mut a: App, e: Event) {
+    if e.key == "Escape" {
+        if a.popup is .Some(_) {
+            a.popup = .None
+        } else if front(a) is .Some(i) && a.wins[i].modal {
+            let id: str = a.wins[i].id.clone()
+            answer(mut a, id, "")
+        }
+        return
+    }
+    if e.ctrl {
+        if !a.online || modal_open(a) { return }
+        let line: str = match std.text.ascii_lower_str(e.key) { "k" => "keyword", "m" => "go:write", "i" => "go:im", _ => return }
+        a.prevent = true
+        act(mut a, line, e)
+        return
+    }
+    if e.id == "mail-list" && (e.key == "ArrowDown" || e.key == "ArrowUp") {
+        a.prevent = true
+        move_selection(mut a, e.key == "ArrowDown")
+        return
+    }
+    if e.key != "Enter" || e.shift { return }
+    if e.id.starts_with("ask-") {
+        a.prevent = true
+        if front(a) is .Some(i) && a.wins[i].modal {
+            let id: str = a.wins[i].id.clone()
+            let first: str = a.wins[i].buttons[0].clone()
+            answer(mut a, id, first)
+        }
+        return
+    }
+    let line: str = match e.id {
+        "signon-name" | "signon-password" => "signon",
+        "address" => "address",
+        "mail-list" => "mail-read",
+        "chat-box" => "chat-send",
+        "home-box" => "guestbook",
+        "desk-aol" => "app-show",
+        _ => if e.id.starts_with("im-") && e.id.ends_with("-box") { "im-send:${e.id[3..e.id.len() - 4]}" } else { return },
+    }
+    a.prevent = true
+    if !blocked(a, line) { act(mut a, line, e) }
+}
+
+fn typed(mut a: App, e: Event) {
+    a.fields.insert(e.id.clone(), e.value.clone())
+    if e.id == "signon-place" {
+        a.setup.speed = aol_blood.modem.clean_speed(std.num.parse_u64(e.value) ?? 28800)
+        store_setup(mut a)
+    }
+}
+
+fn run_due(mut a: App, due: Due) {
+    match due {
+        .Incoming { who, text } => incoming(mut a, who, text),
+        .Presence { who, on } => {
+            let name: str = who.clone()
+            a.away.retain { n => n != name }
+            if !on { a.away.push(name.clone()) }
+            a.fresh = if on { name.clone() } else { "" }
+            effect(mut a, if on { "door-open" } else { "door-close" })
+        }
+        .ChatSay { who, text } => post(mut a, "chat", who, text, "them"),
+        .ChatTick => chat_tick(mut a),
+        .MailCheck => send(mut a, "GET", "state", "", "check"),
+        .MailVoice => { if unread(a.state) > 0 { say(mut a, "mail") } }
+    }
+}
+
+/// Everything that happens on its own as time passes.
+fn elapse(mut a: App) {
+    if a.dial_at > 0 && a.now - a.dial_at >= a.dial_length { signed_on(mut a) }
+    if !a.online { return }
+    let ready: Vec<Due> = []
+    let now: i64 = a.now
+    for t in a.timers { if t.at <= now { ready.push(t.due.clone()) } }
+    a.timers.retain { t => t.at > now }
+    for d in ready { run_due(mut a, d) }
+    if find_win(a, "download") is .Some(i) && a.wins[i].at > 0 && a.now - a.wins[i].at >= DOWNLOAD_MS {
+        a.wins[i].at = 0
+        a.wins[i].sel = 1
+        say(mut a, "filesdone")
+        note(mut a, "Download Manager", "File's done!\n\n(Nothing was really saved to your computer.)", "download")
+    }
+    let quiet: i64 = a.now - a.active_at
+    let asked: bool = false
+    for w in a.wins { if w.ask == .Idle { asked = true } }
+    if quiet >= 660_000 {
+        sign_off(mut a)
+    } else if quiet >= 600_000 && !asked {
+        dialog(mut a, "America Online Timer", "You have been idle for a while. Do you want to stay online?", ["Yes", "No"], "help", .Idle)
+    }
+}
+
+pub const DOWNLOAD_MS: i64 = 11_000
+
+/// When the next tick is due: soon while something moves, else at the next timer.
+fn next_wake(a: App) -> i64 {
+    if a.off { return 60_000 }
+    let wait: i64 = 5000
+    if a.dial_at > 0 { wait = 40 }
+    if find_win(a, "download") is .Some(i) && a.wins[i].at > 0 && wait > 120 { wait = 120 }
+    for t in a.timers { if t.at - a.now < wait { wait = t.at - a.now } }
+    if wait < 0 { 0 } else { wait }
+}
+
+pub fn new_app() -> App { App {} }
+
+/// One event in, one reply out.
+pub fn step(mut a: App, e: Event) -> Reply {
+    if e.now > 0 { a.now = e.now }
+    if e.vw > 0.0 {
+        a.vw = e.vw
+        a.vh = e.vh
+    }
+    // A hidden workspace measures zero; keep the last real size.
+    if e.mw > 0.0 {
+        a.mw = e.mw
+        a.mh = e.mh
+    }
+    a.prevent = false
+    if e.kind == "down" || e.kind == "key" { a.active_at = a.now }
+    elapse(mut a)
+    match e.kind {
+        "start" => {
+            a.setup = std.json.decode<Setup>(e.value) ?? Setup {}
+            a.setup.speed = aol_blood.modem.clean_speed(a.setup.speed)
+            a.seed = a.now.to_u64()
+            set_volume(mut a)
+            send(mut a, "GET", "state", "", "start")
+        }
+        "click" => { if !blocked(a, e.id) { act(mut a, e.id, e) } }
+        "double" => { if !blocked(a, e.id) { act(mut a, e.id, e) } }
+        "down" => pressed(mut a, e),
+        "move" => dragged(mut a, e),
+        "up" => { a.drag = .None }
+        "hover" => {
+            let (_, name) = cut(e.id)
+            if a.popup is .Some(p) && is_top_menu(p.menu) && p.menu != name { open_menu(mut a, name, e) }
+        }
+        "input" => typed(mut a, e),
+        "key" => key(mut a, e),
+        "reply" => answered(mut a, e),
+        "playing" => { if e.id == "dial" && find_win(a, "dial") is .Some(_) { a.dial_at = a.now } }
+        "ended" => { if e.id == "welcome" && a.online { later(mut a, 250, .MailVoice) } }
+        _ => {}
+    }
+    // Typing changes the model only; the browser already shows the text.
+    let page: str = if e.kind == "input" { a.html.clone() } else { screen(a) }
+    let html: str = if page == a.html { "" } else { page.clone() }
+    a.html = page
+    let cmds: Vec<Cmd> = a.cmds.clone()
+    a.cmds = []
+    Reply { html: html, cmds: cmds, wake: next_wake(a), prevent: a.prevent, grab: a.drag is .Some(_) }
+}
