@@ -100,3 +100,8 @@ test "only listed assets are served" {
     assert asset_type("aol.wasm").is_some()
     assert asset_type("../data/state.json").is_none()
 }
+
+test "setup looks for its script in the repo folder" {
+    assert repo_root("web") == "."
+    assert repo_root("/srv/aol/web") == "/srv/aol"
+}

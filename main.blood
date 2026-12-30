@@ -117,6 +117,24 @@ fn save_book(data_path: str, book: bots.BotBook) needs { std.sys.Fs, std.sys.Pro
     restrict(path)
 }
 
+/// The folder that holds `web/` and `setup-buddy.sh`. A bare "web" means this folder.
+pub fn repo_root(web_root: str) -> str {
+    let up: str = std.path.parent(web_root) ?? "."
+    if up.is_empty() { "." } else { up }
+}
+
+/// True while a setup script is really running, whatever status.json says.
+fn setup_running(data_path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let path: str = "${buddy_dir(data_path)}/setup.lock/pid"
+    if !(std.sys.Fs.exists(path) ?? false) { return false }
+    pid_alive(std.bytes.to_str(std.sys.Fs.read(path) ?? []) ?? "")
+}
+
+fn write_status(data_path: str, status: bots.SetupStatus) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(buddy_dir(data_path))
+    let _ = try std.sys.Fs.write_atomic(status_path(data_path), std.bytes.of_str(std.json.encode(status)))
+}
+
 fn local_ready(data_path: str) -> bool needs { std.sys.Fs } {
     let model: str = "${buddy_dir(data_path)}/models/${bots.LOCAL_MODEL}"
     let server: str = "${buddy_dir(data_path)}/llama/llama-server"
@@ -335,12 +353,17 @@ fn run_job(path: str) needs { std.sys.Host, http.Client, std.sys.Clock } {
     }
     let out_path: str = path.replace(".json", ".out.json")
     if job.kind == "setup" {
+        let setup_data: str = "${job.data_dir}/state.json"
         let script: str = "${job.root}/setup-buddy.sh"
         let cmd = std.sys.command("sh")
         cmd.args = [script, job.data_dir.clone()]
         cmd.cwd = job.root.clone()
         let ran = std.sys.Process.run(cmd) catch {
             _ => {
+                // The script reports its own errors. This covers a script that never got that far.
+                if read_status(setup_data).state != "error" && !setup_running(setup_data) {
+                    write_status(setup_data, bots.SetupStatus { state: "error", message: "CyberPal98 setup could not finish. Click Get CyberPal98 to try again." })
+                }
                 write_out(out_path, bots.JobOut { id: job.id.clone(), state: "error", error: "Could not download CyberPal98. Check the network and try again." })
                 return
             },
@@ -422,22 +445,22 @@ layer App.Aol(move data_path: str, move web_root: str, port: u64): http.App need
         if route == 15 { return http.Response.json(200, read_status(data_path)) }
         if route == 16 {
             let status = read_status(data_path)
-            if status.state == "downloading" || status.state == "unpacking" {
+            // An interrupted download leaves "downloading" behind, so check for the real thing.
+            if (status.state == "downloading" || status.state == "unpacking") && setup_running(data_path) {
                 return http.Response.json(200, status)
             }
             if local_ready(data_path) {
                 return http.Response.json(200, bots.SetupStatus { state: "ready", message: "CyberPal98 is ready. Double-click that name in the Buddy List.", got: bots.LOCAL_MODEL_BYTES, total: bots.LOCAL_MODEL_BYTES })
             }
             let id: str = next_job_id()
-            let root: str = std.path.parent(web_root) ?? "."
-            let job = bots.JobIn { kind: "setup", id: id.clone(), data_dir: data_dir(data_path), root: root }
+            let job = bots.JobIn { kind: "setup", id: id.clone(), data_dir: data_dir(data_path), root: repo_root(web_root) }
             write_job(data_path, job) catch { _ => return err(500, "Could not start setup") }
+            // Written before the helper starts, so it can never cover up the helper's own status.
+            let started = bots.SetupStatus { state: "downloading", message: "Starting the CyberPal98 download...", total: bots.LOCAL_MODEL_BYTES }
+            write_status(data_path, started)
             spawn_detached(self_exe(), ["--job", "${jobs_dir(data_path)}/$id.json"]) catch {
                 _ => return err(500, "Could not start setup"),
             }
-            let started = bots.SetupStatus { state: "downloading", message: "Starting the CyberPal98 download...", total: bots.LOCAL_MODEL_BYTES }
-            let _ = try std.sys.Fs.make_dir_all(buddy_dir(data_path))
-            let _ = try std.sys.Fs.write_atomic(status_path(data_path), std.bytes.of_str(std.json.encode(started)))
             return http.Response.json(200, started)
         }
         if route == 11 {

@@ -23,7 +23,7 @@ It dials the number you enter, so the touch tones are the right ones. The connec
 One Blood codebase builds two programs:
 
 - **In the browser:** the windows, menus, dialing, mail, messages and chat compile to WebAssembly. Blood holds all the state and draws every screen.
-- **On your computer:** a small native server keeps the mailbox and synthesizes the sound.
+- **On your computer:** a small native server keeps the mailbox, synthesizes the sound and passes messages to AI buddies.
 
 Browsers do not let WebAssembly touch the page directly, so `web/loader.js` passes clicks and keys in and puts the finished page on screen. It has no AOL behavior in it. The colors and bevels are plain CSS.
 
@@ -33,13 +33,14 @@ Browsers do not let WebAssembly touch the page directly, so `web/loader.js` pass
 - "Welcome!", "You've got mail!", "File's done!" and "Goodbye!"
 - Mailbox that saves to disk. Buddies write back and strangers bounce.
 - Buddy List with door sounds, Instant Messages and profiles
+- CyberPal98, an optional AI buddy that runs on your own computer
 - Town Square chat room, ten channels, and keywords (Ctrl+K)
 - Weather, stock quotes, a download manager and a proper 1998 home page
 - Draggable windows, a taskbar and Shut Down
 
 ## Run it
 
-You need Blood 0.0.27, Clang 16 or newer, and `wasm-ld` (the `lld` package).
+You need Blood 0.0.27, Clang 16 or newer, and `wasm-ld` (the `lld` package). To get that Blood version, run `blood toolchain install 0.0.27`. On Blood 0.0.28, run `blood pkg update` once before building.
 
 ```sh
 git clone https://github.com/jwaynelowry/aol-blood
@@ -80,7 +81,7 @@ Without a local buddy or a saved bot, the Buddy List and Instant Messages stay a
 | `AOL_BOT_KEY` | empty | Optional API key for a user-added bot. Used only together with `AOL_BOT_HOST`. |
 | `AOL_BOT_HOST` | empty | Host that may receive `AOL_BOT_KEY`, such as `api.openai.com` |
 
-Run the tests with `blood test`. One of them decodes the touch tones back out of the generated audio.
+Run the tests with `blood test` (they need Python 3 for a mock chat server). One of them decodes the touch tones back out of the generated audio.
 
 ## Code
 
@@ -96,6 +97,7 @@ Run the tests with `blood test`. One of them decodes the touch tones back out of
 | `main.blood` | HTTP server, saved state, and bot proxy |
 | `setup-buddy.sh` | Downloads the pinned local buddy runtime and weights |
 | `aol_tests.blood` | Tests |
+| `bots_tests.blood` | Tests for the AI buddies |
 | `ui_tests.blood` | Tests for the interface |
 | `web/` | Page shell, styles, the JavaScript loader and voice clips |
 
