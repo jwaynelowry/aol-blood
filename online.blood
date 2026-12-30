@@ -426,6 +426,7 @@ pub fn keyword(raw: str) -> Destination {
         "write" | "compose" => "write",
         "im" | "instantmessage" => "im",
         "buddy" | "buddies" | "buddylist" | "bl" => "buddies",
+        "bot" | "bots" | "aibuddy" | "cyberpal" | "cyberpal98" => "bots",
         "chat" | "people" | "peopleconnection" | "townsquare" | "pc" => "chat",
         "welcome" | "home" => "welcome",
         "channels" => "channels",
@@ -516,5 +517,6 @@ pub fn help_text() -> str {
 
     BUDDY LIST
     Double-click a name to send an Instant Message.
+    AI Buddy (People menu) can wake CyberPal98, a local chat buddy, or add your own API.
     """
 }

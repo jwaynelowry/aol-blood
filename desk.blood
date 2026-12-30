@@ -62,7 +62,7 @@ pub struct Setup {
 }
 
 @derive(Copy, std.Eq)
-pub enum Pane { SignOn, Dial, Welcome, Channels, Channel, Mail, Read, Write, Buddies, Im, Chat, Weather, Quotes, Download, Web, Home, Modem, Help, Dialog }
+pub enum Pane { SignOn, Dial, Welcome, Channels, Channel, Mail, Read, Write, Buddies, Im, Chat, Weather, Quotes, Download, Web, Home, Modem, Help, Bots, Dialog }
 
 @derive(Copy, std.Eq)
 pub enum Ask { Nothing, Setup, Access, SignOff, Exit, Keyword, NewIm, Idle }
@@ -157,6 +157,15 @@ pub struct App {
     pub buddy: str = "",
     pub fresh: str = "",
     pub sign_error: str = "",
+    pub bots: Vec<aol_blood.bots.PublicBot> = [],
+    pub local_ready: bool = false,
+    pub local_status: str = "",
+    pub local_got: u64 = 0,
+    pub local_total: u64 = 0,
+    pub bot_job: str = "",
+    pub bot_who: str = "",
+    pub bot_error: str = "",
+    pub bot_edit: str = "",
     pub busy: bool = false,
     /// When the modem sound started, or 0 while it loads.
     pub dial_at: i64 = 0,
@@ -236,13 +245,26 @@ pub fn is_on(a: App, name: str) -> bool {
     for b in aol_blood.online.buddies() {
         if b.name == name { return b.online && !a.away.contains(name) }
     }
+    for b in a.bots {
+        if b.name == name { return b.online }
+    }
+    false
+}
+
+pub fn is_bot(a: App, name: str) -> bool {
+    for b in a.bots {
+        if aol_blood.online.fold_name(b.name) == aol_blood.online.fold_name(name) { return true }
+    }
     false
 }
 
 /// The buddy with this screen name, spelled the way they spell it.
-fn buddy_name(name: str) -> Option<str> {
+fn buddy_name(a: App, name: str) -> Option<str> {
     let want: str = aol_blood.online.fold_name(name)
     for b in aol_blood.online.buddies() {
+        if aol_blood.online.fold_name(b.name) == want { return .Some(b.name.clone()) }
+    }
+    for b in a.bots {
         if aol_blood.online.fold_name(b.name) == want { return .Some(b.name.clone()) }
     }
     .None
@@ -466,6 +488,7 @@ fn signed_on(mut a: App) {
     buddies_window(mut a)
     welcome_window(mut a)
     say(mut a, "welcome")
+    send(mut a, "GET", "bots", "", "bots")
     later(mut a, 26000, .Incoming { who: "SkaterDude82", text: "yo u there??" })
     later(mut a, 48000, .Presence { who: "Neo2Matrix", on: false })
     later(mut a, 75000, .Presence { who: "Neo2Matrix", on: true })
@@ -509,7 +532,16 @@ fn channels_window(mut a: App) {
 }
 
 fn buddies_window(mut a: App) {
-    let _ = open(mut a, Win { id: "buddies", pane: .Buddies, title: "Buddy List", icon: "buddy", w: 172.0, h: 300.0, x: -8.0, y: 8.0, anchor: .Right })
+    let tall: f64 = if a.bots.is_empty() { 300.0 } else { 340.0 }
+    let _ = open(mut a, Win { id: "buddies", pane: .Buddies, title: "Buddy List", icon: "buddy", w: 172.0, h: tall, x: -8.0, y: 8.0, anchor: .Right })
+}
+
+fn bots_window(mut a: App) {
+    send(mut a, "GET", "bots", "", "bots")
+    send(mut a, "GET", "buddy", "", "buddy")
+    let _ = open(mut a, Win { id: "bots", pane: .Bots, title: "AI Buddy Setup", icon: "people", w: 440.0, h: 520.0, anchor: .Middle })
+    if field(a, "bot-url").is_empty() { a.fields.insert("bot-url", "https://api.openai.com/v1") }
+    if field(a, "bot-model").is_empty() { a.fields.insert("bot-model", "gpt-4o-mini") }
 }
 
 fn channel_window(mut a: App, id: str) {
@@ -593,6 +625,7 @@ fn go(mut a: App, kind: str, arg: str) {
         "write" => write_window(mut a, "", "", ""),
         "im" => dialog(mut a, "Send Instant Message", "To (screen name):", ["OK", "Cancel"], "im", .NewIm),
         "buddies" => buddies_window(mut a),
+        "bots" => bots_window(mut a),
         "chat" => chat_window(mut a),
         "welcome" => welcome_window(mut a),
         "channels" => channels_window(mut a),
@@ -623,6 +656,7 @@ fn post(mut a: App, id: str, who: str, text: str, class: str) {
 }
 
 fn incoming(mut a: App, who: str, text: str) {
+    if who.is_empty() { return }
     if find_win(a, "im-$who") is .None { im_window(mut a, who, true) }
     post(mut a, "im-$who", who, text, "them")
     effect(mut a, "im")
@@ -646,6 +680,26 @@ fn send_im(mut a: App, who: str) {
     let me: str = a.state.screen_name.clone()
     post(mut a, "im-$who", me, text, "me")
     effect(mut a, "send")
+    if is_bot(a, who) {
+        if !a.bot_job.is_empty() {
+            post(mut a, "im-$who", who, "hang on, still typing the last one...", "host")
+            return
+        }
+        let turns: Vec<aol_blood.bots.ChatTurn> = []
+        if find_win(a, "im-$who") is .Some(i) {
+            for line in a.wins[i].log {
+                if line.class == "host" { continue }
+                let role: str = if line.class == "me" { "user" } else { "assistant" }
+                turns.push(aol_blood.bots.ChatTurn { role: role, content: line.text.clone() })
+            }
+        }
+        a.bot_who = who.clone()
+        a.bot_error = ""
+        if find_win(a, "im-$who") is .Some(i) { a.wins[i].text = "waiting" }
+        let body: str = std.json.encode(aol_blood.bots.ChatAsk { who: who.clone(), messages: turns })
+        send(mut a, "POST", "bots/chat", body, "bot-chat")
+        return
+    }
     for l in aol_blood.online.im_replies(who, text) {
         later(mut a, l.delay_ms.to_i64(), .Incoming { who: l.who.clone(), text: l.text.clone() })
     }
@@ -677,6 +731,12 @@ fn chat_tick(mut a: App) {
 fn profile(mut a: App, name: str) {
     let text: str = "This member has not created a profile."
     for b in aol_blood.online.buddies() { if b.name == name { text = b.profile.clone() } }
+    if aol_blood.bots.is_local_name(name) { text = aol_blood.bots.local_profile() }
+    for b in a.bots {
+        if b.name == name && b.kind != "local" {
+            text = "Chat bot\nModel: ${b.model}\nServer: ${b.base_url}"
+        }
+    }
     note(mut a, "Member Profile", "Screen Name: $name\n$text", "myaol")
 }
 
@@ -733,12 +793,84 @@ fn error_text(e: Event) -> str {
     bad.error
 }
 
+fn take_bots(mut a: App, text: str) -> bool {
+    let book = std.json.decode<aol_blood.bots.PublicBook>(text) catch { std.json.Bad { .. } => return false }
+    a.bots = book.bots
+    a.local_ready = book.local_ready
+    a.local_status = book.local_status
+    a.local_got = book.local_got
+    a.local_total = book.local_total
+    true
+}
+
+fn take_status(mut a: App, text: str) {
+    let st = std.json.decode<aol_blood.bots.SetupStatus>(text) catch { std.json.Bad { .. } => return }
+    a.local_status = st.message
+    a.local_got = st.got
+    a.local_total = st.total
+    if st.state == "ready" { a.local_ready = true }
+}
+
 fn answered(mut a: App, e: Event) {
     let (tag, arg) = cut(e.id)
     let ok: bool = e.status == 200
     if tag == "start" {
         if ok { let _ = take_state(mut a, e.value, true) }
         if a.wins.is_empty() && a.shown { sign_on_window(mut a, "Sign On") }
+        return
+    }
+    if tag == "bots" {
+        if ok { let _ = take_bots(mut a, e.value) }
+        return
+    }
+    if tag == "buddy" || tag == "buddy-setup" {
+        if ok { take_status(mut a, e.value) } else { a.local_status = error_text(e) }
+        if a.local_ready { send(mut a, "GET", "bots", "", "bots") }
+        return
+    }
+    if tag == "bot-save" || tag == "bot-delete" {
+        if ok {
+            let _ = take_bots(mut a, e.value)
+            a.bot_error = ""
+            a.bot_edit = ""
+        } else {
+            a.bot_error = error_text(e)
+        }
+        return
+    }
+    if tag == "bot-chat" {
+        if !ok {
+            let who: str = a.bot_who.clone()
+            if find_win(a, "im-$who") is .Some(i) { a.wins[i].text = "" }
+            post(mut a, "im-$who", "America Online", error_text(e), "host")
+            a.bot_who = ""
+            return
+        }
+        let ack = std.json.decode<aol_blood.JobAck>(e.value) catch { std.json.Bad { .. } => aol_blood.JobAck { id: "" } }
+        a.bot_job = ack.id
+        if a.bot_job.is_empty() {
+            let who: str = a.bot_who.clone()
+            if find_win(a, "im-$who") is .Some(i) { a.wins[i].text = "" }
+            post(mut a, "im-$who", "America Online", "The buddy could not answer just now. Try again in a moment.", "host")
+            a.bot_who = ""
+        }
+        return
+    }
+    if tag == "bot-job" {
+        if !ok || a.bot_job.is_empty() { return }
+        let job = std.json.decode<aol_blood.bots.JobOut>(e.value) catch { std.json.Bad { .. } => return }
+        if job.state == "pending" { return }
+        let who: str = a.bot_who.clone()
+        a.bot_job = ""
+        a.bot_who = ""
+        if who.is_empty() { return }
+        if find_win(a, "im-$who") is .Some(i) { a.wins[i].text = "" }
+        if job.state == "done" {
+            incoming(mut a, who, job.text)
+        } else {
+            let msg: str = if job.error.is_empty() { "The buddy could not answer just now. Try again in a moment." } else { job.error.clone() }
+            post(mut a, "im-$who", "America Online", msg, "host")
+        }
         return
     }
     if tag == "signon" {
@@ -810,7 +942,7 @@ fn answer(mut a: App, id: str, button: str) {
         .Keyword => go_keyword(mut a, word),
         .NewIm => {
             if who.is_empty() { return }
-            if buddy_name(who) is .Some(name) && is_on(a, name) {
+            if buddy_name(a, who) is .Some(name) && is_on(a, name) {
                 im_window(mut a, name, false)
             } else {
                 complain(mut a, "America Online", "$who is not currently signed on.")
@@ -934,6 +1066,38 @@ fn act(mut a: App, line: str, e: Event) {
         }
         "im" => im_window(mut a, arg, false),
         "im-send" => send_im(mut a, arg),
+        "bots" => bots_window(mut a),
+        "buddy-setup" => send(mut a, "POST", "buddy/setup", "{}", "buddy-setup"),
+        "bot-preset" => {
+            let url: str = aol_blood.bots.preset_url(arg)
+            if !url.is_empty() { set_field(mut a, "bot-url", url) }
+            set_field(mut a, "bot-model", aol_blood.bots.preset_model(arg))
+        }
+        "bot-save" => {
+            let keep: bool = field(a, "bot-key").is_empty() && !a.bot_edit.is_empty()
+            let body: str = std.json.encode(aol_blood.bots.SaveBotReq {
+                name: field(a, "bot-name"),
+                base_url: field(a, "bot-url"),
+                api_key: field(a, "bot-key"),
+                model: field(a, "bot-model"),
+                personality: field(a, "bot-person"),
+                keep_key: keep,
+            })
+            send(mut a, "POST", "bots", body, "bot-save")
+            set_field(mut a, "bot-key", "")
+        }
+        "bot-edit" => {
+            a.bot_edit = arg.clone()
+            for b in a.bots {
+                if b.name != arg || b.kind == "local" { continue }
+                set_field(mut a, "bot-name", b.name)
+                set_field(mut a, "bot-url", b.base_url)
+                set_field(mut a, "bot-model", b.model)
+                set_field(mut a, "bot-person", b.personality)
+                set_field(mut a, "bot-key", "")
+            }
+        }
+        "bot-delete" => send(mut a, "DELETE", "bots/$arg", "", "bot-delete"),
         "chat-send" => send_chat(mut a),
         "profile" => {
             let who: str = if arg.is_empty() { a.state.screen_name.clone() } else { arg }
@@ -1131,6 +1295,8 @@ fn elapse(mut a: App) {
     for t in a.timers { if t.at <= now { ready.push(t.due.clone()) } }
     a.timers.retain { t => t.at > now }
     for d in ready { run_due(mut a, d) }
+    if !a.bot_job.is_empty() { send(mut a, "GET", "bots/job/${a.bot_job}", "", "bot-job") }
+    if find_win(a, "bots") is .Some(_) && !a.local_ready { send(mut a, "GET", "buddy", "", "buddy") }
     if find_win(a, "download") is .Some(i) && a.wins[i].at > 0 && a.now - a.wins[i].at >= DOWNLOAD_MS {
         a.wins[i].at = 0
         a.wins[i].sel = 1
@@ -1154,6 +1320,8 @@ fn next_wake(a: App) -> i64 {
     if a.off { return 60_000 }
     let wait: i64 = 5000
     if a.dial_at > 0 { wait = 40 }
+    if !a.bot_job.is_empty() && wait > 250 { wait = 250 }
+    if find_win(a, "bots") is .Some(_) && !a.local_ready && wait > 400 { wait = 400 }
     if find_win(a, "download") is .Some(i) && a.wins[i].at > 0 && wait > 120 { wait = 120 }
     for t in a.timers { if t.at - a.now < wait { wait = t.at - a.now } }
     if wait < 0 { 0 } else { wait }
