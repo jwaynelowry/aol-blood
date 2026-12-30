@@ -3,6 +3,9 @@ namespace aol_blood
 // America Online, circa 1998. This native program serves the page, keeps the
 // mailbox and synthesizes the sound. The interface is in desk.blood and
 // pages.blood, which run in the browser as WebAssembly.
+//
+// Chat with bots is proxied here so API keys never reach the page. A slow
+// model reply runs in a helper process (`--job`) so the HTTP server stays free.
 
 @derive(std.Json)
 pub struct SignOnReq { pub screen_name: str }
@@ -17,6 +20,9 @@ pub struct MailReq {
 
 @derive(std.Json)
 pub struct ErrorResp { pub error: str }
+
+@derive(std.Json)
+pub struct JobAck { pub id: str }
 
 fn err(status: u16, message: str) -> http.Response {
     http.Response.json(status, ErrorResp { error: message.clone() })
@@ -72,7 +78,225 @@ pub fn asset_type(name: str) -> Option<str> {
     }
 }
 
-layer App.Aol(move data_path: str, move web_root: str): http.App needs { std.sys.Fs } {
+fn data_dir(data_path: str) -> str { std.path.parent(data_path) ?? "data" }
+
+fn bots_path(data_path: str) -> str { "${data_dir(data_path)}/bots.json" }
+
+fn jobs_dir(data_path: str) -> str { "${data_dir(data_path)}/jobs" }
+
+fn buddy_dir(data_path: str) -> str { "${data_dir(data_path)}/buddy" }
+
+fn status_path(data_path: str) -> str { "${buddy_dir(data_path)}/status.json" }
+
+fn restrict(path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("chmod")
+    cmd.args = ["600", path.clone()]
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+fn restrict_dir(path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("chmod")
+    cmd.args = ["700", path.clone()]
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+fn load_book(data_path: str) -> bots.BotBook needs { std.sys.Fs } {
+    let path: str = bots_path(data_path)
+    if std.sys.Fs.exists(path) ?? false {
+        return std.json.decode_bytes<bots.BotBook>(std.sys.Fs.read(path) ?? []) ?? bots.BotBook {}
+    }
+    bots.BotBook {}
+}
+
+fn save_book(data_path: str, book: bots.BotBook) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir: str = data_dir(data_path)
+    std.sys.Fs.make_dir_all(dir)?
+    restrict_dir(dir)
+    let path: str = bots_path(data_path)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(book)))?
+    restrict(path)
+}
+
+fn local_ready(data_path: str) -> bool needs { std.sys.Fs } {
+    let model: str = "${buddy_dir(data_path)}/models/${bots.LOCAL_MODEL}"
+    let server: str = "${buddy_dir(data_path)}/llama/llama-server"
+    (std.sys.Fs.exists(model) ?? false) && (std.sys.Fs.exists(server) ?? false)
+}
+
+fn read_status(data_path: str) -> bots.SetupStatus needs { std.sys.Fs } {
+    let path: str = status_path(data_path)
+    if std.sys.Fs.exists(path) ?? false {
+        return std.json.decode_bytes<bots.SetupStatus>(std.sys.Fs.read(path) ?? []) ?? bots.SetupStatus {}
+    }
+    if local_ready(data_path) {
+        return bots.SetupStatus { state: "ready", message: "CyberPal98 is ready. Double-click that name in the Buddy List.", got: bots.LOCAL_MODEL_BYTES, total: bots.LOCAL_MODEL_BYTES }
+    }
+    bots.SetupStatus { state: "missing", message: "CyberPal98 is not set up yet. One download, then you can chat with no account.", total: bots.LOCAL_MODEL_BYTES }
+}
+
+fn public_book(data_path: str) -> bots.PublicBook needs { std.sys.Fs } {
+    let book = load_book(data_path)
+    let status = read_status(data_path)
+    let ready: bool = local_ready(data_path)
+    let out: Vec<bots.PublicBot> = []
+    if ready {
+        out.push(bots.PublicBot { name: bots.LOCAL_NAME, kind: "local", online: true, model: bots.LOCAL_MODEL, base_url: bots.local_base(), personality: bots.local_personality(), has_key: false })
+    }
+    for b in book.bots {
+        if b.kind == "local" { continue }
+        out.push(bots.public_of(b, true))
+    }
+    bots.PublicBook { bots: out, local_ready: ready, local_status: status.message.clone(), local_got: status.got, local_total: status.total }
+}
+
+fn env_key() -> str needs { std.sys.Env } {
+    let a: str = std.sys.Env.var("AOL_BOT_KEY") ?? ""
+    if !a.is_empty() { return a }
+    std.sys.Env.var("OPENAI_API_KEY") ?? ""
+}
+
+fn bot_key(bot: bots.Bot) -> str needs { std.sys.Env } {
+    if !bot.api_key.is_empty() { return bot.api_key.clone() }
+    if bot.kind == "local" { return "" }
+    env_key()
+}
+
+fn self_exe() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("./aol_blood") ?? false { return "./aol_blood" }
+    "aol_blood"
+}
+
+fn release_child(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(err) => {
+            let std.sys.IoDetachError { child: leftover, error: _ } = move err
+            std.sys.IoChild.abort(move leftover)
+        }
+    }
+}
+
+fn spawn_detached(program: str, move args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = args
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    release_child(move child)
+}
+
+fn next_job_id() -> str needs { std.sys.Clock } {
+    let n: u64 = std.sys.Clock.now()
+    "j$n"
+}
+
+fn write_job(data_path: str, job: bots.JobIn) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(jobs_dir(data_path))?
+    let path: str = "${jobs_dir(data_path)}/${job.id}.json"
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(job)))?
+}
+
+fn read_job_out(data_path: str, id: str) -> bots.JobOut needs { std.sys.Fs } {
+    let path: str = "${jobs_dir(data_path)}/$id.out.json"
+    if std.sys.Fs.exists(path) ?? false {
+        return std.json.decode_bytes<bots.JobOut>(std.sys.Fs.read(path) ?? []) ?? bots.JobOut { id: id.clone(), state: "error", error: "The buddy could not answer just now. Try again in a moment." }
+    }
+    bots.JobOut { id: id.clone(), state: "pending" }
+}
+
+fn guard(req: http.Request, port: u64) -> Option<http.Response> {
+    let host: str = req.header("Host") ?? req.header("host") ?? ""
+    let origin: str = req.header("Origin") ?? req.header("origin") ?? ""
+    if bots.request_allowed(host, origin, port) { return .None }
+    .Some(err(403, "This page only talks to America Online on this computer."))
+}
+
+/// Calls an OpenAI-compatible chat completions endpoint. Used by the helper process and tests.
+pub fn complete_chat(bot: bots.Bot, turns: Vec<bots.ChatTurn>) -> str needs { http.Client, std.sys.Env } {
+    let url: str = bots.chat_url(bot.base_url)
+    let req_body = bots.ChatReq { model: bot.model.clone(), messages: bots.build_messages(bot, turns) }
+    let req = http.ClientRequest.post(url).with_json(req_body).with_timeout(http.ClientTimeout { total_ms: 90_000, headers_ms: 90_000, idle_ms: 90_000, connect_ms: 10_000 }).with_max_response_bytes(256 * 1024)
+    let key: str = bot_key(bot)
+    if !key.is_empty() {
+        req = req.with_bearer(key) catch { _ => return "" }
+    }
+    let resp = http.Client.execute(req) catch { _ => return "" }
+    if !resp.is_ok() { return "" }
+    let text: str = resp.text() ?? ""
+    bots.reply_from_json(text)
+}
+
+fn local_bot() -> bots.Bot {
+    bots.Bot { name: bots.LOCAL_NAME, base_url: bots.local_base(), model: "local", personality: bots.local_personality(), kind: "local" }
+}
+
+fn health_ok() -> bool needs { http.Client } {
+    let resp = http.Client.execute(http.ClientRequest.get("http://127.0.0.1:${bots.LOCAL_PORT}/health").with_timeout(http.ClientTimeout { total_ms: 800, headers_ms: 800, idle_ms: 800, connect_ms: 400 })) catch { _ => return false }
+    resp.is_ok()
+}
+
+fn start_local(data_path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } {
+    if health_ok() { return }
+    let server: str = "${buddy_dir(data_path)}/llama/llama-server"
+    let model: str = "${buddy_dir(data_path)}/models/${bots.LOCAL_MODEL}"
+    if !(std.sys.Fs.exists(server) ?? false) || !(std.sys.Fs.exists(model) ?? false) { return }
+    let cmd = std.sys.command(server)
+    cmd.args = ["-m", model, "--host", "127.0.0.1", "--port", "${bots.LOCAL_PORT}", "-c", "2048", "-n", "80", "--temp", "0.75"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { _ => return }
+    release_child(move child)
+    for _ in 0..50 {
+        if health_ok() { return }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+fn write_out(path: str, out: bots.JobOut) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(out)))
+}
+
+fn run_job(path: str) needs { std.sys.Host, http.Client, std.sys.Clock } {
+    let job = std.json.decode_bytes<bots.JobIn>(std.sys.Fs.read(path) ?? []) catch {
+        _ => return,
+    }
+    let out_path: str = path.replace(".json", ".out.json")
+    if job.kind == "setup" {
+        let script: str = "${job.root}/setup-buddy.sh"
+        let cmd = std.sys.command("sh")
+        cmd.args = [script]
+        cmd.cwd = job.root.clone()
+        let ran = std.sys.Process.run(cmd) catch {
+            _ => {
+                write_out(out_path, bots.JobOut { id: job.id.clone(), state: "error", error: "Could not download CyberPal98. Check the network and try again." })
+                return
+            },
+        }
+        let _ = ran
+        write_out(out_path, bots.JobOut { id: job.id.clone(), state: "done", text: "ready" })
+        return
+        return
+    }
+    let data_path: str = "${job.data_dir}/state.json"
+    let book = load_book(data_path)
+    let bot: bots.Bot = local_bot()
+    if bots.is_local_name(job.who) {
+        start_local(data_path)
+        if !health_ok() {
+            write_out(out_path, bots.JobOut { id: job.id.clone(), state: "error", error: "CyberPal98 is not ready yet. Open People, then AI Buddy, and finish the one-time setup." })
+            return
+        }
+    } else if bots.find_bot(book, job.who) is .Some(found) {
+        bot = found
+    } else {
+        write_out(out_path, bots.JobOut { id: job.id.clone(), state: "error", error: "That buddy is not on your list." })
+        return
+    }
+    let reply: str = complete_chat(bot, job.messages)
+    if reply.is_empty() {
+        write_out(out_path, bots.JobOut { id: job.id.clone(), state: "error", error: "The buddy could not answer just now. Try again in a moment." })
+        return
+    }
+    write_out(out_path, bots.JobOut { id: job.id.clone(), state: "done", text: reply })
+}
+
+layer App.Aol(move data_path: str, move web_root: str, port: u64): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/assets/*path", 1)?
@@ -84,6 +308,13 @@ layer App.Aol(move data_path: str, move web_root: str): http.App needs { std.sys
         b.add(.Post, "/api/mail", 7)?
         b.add(.Post, "/api/mail/{id}/read", 8)?
         b.add(.Delete, "/api/mail/{id}", 9)?
+        b.add(.Get, "/api/bots", 10)?
+        b.add(.Post, "/api/bots", 11)?
+        b.add(.Delete, "/api/bots/{name}", 12)?
+        b.add(.Post, "/api/bots/chat", 13)?
+        b.add(.Get, "/api/bots/job/{id}", 14)?
+        b.add(.Get, "/api/buddy", 15)?
+        b.add(.Post, "/api/buddy/setup", 16)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -106,6 +337,80 @@ layer App.Aol(move data_path: str, move web_root: str): http.App needs { std.sys
             return sound(samples)
         }
         if route == 4 { return http.Response.empty(204) }
+
+        if route >= 10 {
+            if guard(req, port) is .Some(deny) { return deny }
+        }
+
+        if route == 10 { return http.Response.json(200, public_book(data_path)) }
+        if route == 15 { return http.Response.json(200, read_status(data_path)) }
+        if route == 16 {
+            let status = read_status(data_path)
+            if status.state == "downloading" || status.state == "unpacking" {
+                return http.Response.json(200, status)
+            }
+            if local_ready(data_path) {
+                return http.Response.json(200, bots.SetupStatus { state: "ready", message: "CyberPal98 is ready. Double-click that name in the Buddy List.", got: bots.LOCAL_MODEL_BYTES, total: bots.LOCAL_MODEL_BYTES })
+            }
+            let id: str = next_job_id()
+            let root: str = std.path.parent(web_root) ?? "."
+            let job = bots.JobIn { kind: "setup", id: id.clone(), data_dir: data_dir(data_path), root: root }
+            write_job(data_path, job) catch { _ => return err(500, "Could not start setup") }
+            spawn_detached(self_exe(), ["--job", "${jobs_dir(data_path)}/$id.json"]) catch {
+                _ => return err(500, "Could not start setup"),
+            }
+            let started = bots.SetupStatus { state: "downloading", message: "Starting the CyberPal98 download...", total: bots.LOCAL_MODEL_BYTES }
+            let _ = try std.sys.Fs.make_dir_all(buddy_dir(data_path))
+            let _ = try std.sys.Fs.write_atomic(status_path(data_path), std.bytes.of_str(std.json.encode(started)))
+            return http.Response.json(200, started)
+        }
+        if route == 11 {
+            let body = std.json.decode_bytes<bots.SaveBotReq>(req.body_bytes()) catch { _ => return err(400, "Please fill in the buddy form.") }
+            let name: str = body.name.trim()
+            if !bots.valid_bot_name(name) {
+                return err(400, "Screen names are 3 to 16 letters, numbers or spaces, start with a letter, and cannot match a built-in buddy.")
+            }
+            if !bots.valid_base_url(body.base_url) {
+                return err(400, "Enter an http or https base URL, like https://api.openai.com/v1.")
+            }
+            if body.model.trim().is_empty() { return err(400, "Enter a model name.") }
+            let book = load_book(data_path)
+            let kept: str = ""
+            if body.keep_key {
+                if bots.find_bot(book, name) is .Some(old) { kept = old.api_key.clone() }
+            }
+            let key: str = if body.api_key.is_empty() { kept } else { body.api_key.clone() }
+            book.bots.retain { b => bots.fold(b.name) != bots.fold(name) }
+            book.bots.push(bots.Bot { name: name, base_url: bots.clean_url(body.base_url), api_key: key, model: body.model.trim(), personality: body.personality.trim(), kind: "api" })
+            save_book(data_path, book) catch { _ => return err(500, "Could not save that buddy") }
+            return http.Response.json(200, public_book(data_path))
+        }
+        if route == 12 {
+            let name: str = req.param(0) ?? ""
+            if bots.is_local_name(name) { return err(400, "CyberPal98 stays until you delete the data/buddy folder.") }
+            let book = load_book(data_path)
+            let before: u64 = book.bots.len()
+            book.bots.retain { b => bots.fold(b.name) != bots.fold(name) }
+            if book.bots.len() == before { return err(404, "That buddy is not on your list.") }
+            save_book(data_path, book) catch { _ => return err(500, "Could not remove that buddy") }
+            return http.Response.json(200, public_book(data_path))
+        }
+        if route == 13 {
+            let body = std.json.decode_bytes<bots.ChatAsk>(req.body_bytes()) catch { _ => return err(400, "Could not send that message.") }
+            if body.who.trim().is_empty() || body.messages.is_empty() { return err(400, "Type a message first.") }
+            let id: str = next_job_id()
+            let job = bots.JobIn { kind: "chat", id: id.clone(), who: body.who.trim(), data_dir: data_dir(data_path), messages: body.messages }
+            write_job(data_path, job) catch { _ => return err(500, "Could not send that message") }
+            spawn_detached(self_exe(), ["--job", "${jobs_dir(data_path)}/$id.json"]) catch {
+                _ => return err(500, "Could not send that message"),
+            }
+            return http.Response.json(200, JobAck { id: id })
+        }
+        if route == 14 {
+            let id: str = req.param(0) ?? ""
+            if id.is_empty() || id.contains("/") || id.contains(".") { return err(400, "Unknown message") }
+            return http.Response.json(200, read_job_out(data_path, id))
+        }
 
         // Everything below reads the member's saved state.
         let st = load(data_path) catch { _ => return err(500, "Could not open your mailbox") }
@@ -137,6 +442,14 @@ layer App.Aol(move data_path: str, move web_root: str): http.App needs { std.sys
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    // Blood's args list starts at the first argument, not the program name.
+    let args = std.os.args()
+    if args.len() >= 2 && args[0] == "--job" {
+        provide { std.sys.Host, tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            run_job(args[1].clone())
+        }
+        return
+    }
     let data_path: str = std.sys.Env.var("AOL_DATA") ?? "data/state.json"
     let web_root: str = std.sys.Env.var("AOL_WEB") ?? "web"
     let port_n: u64 = std.num.parse_u64(std.sys.Env.var("AOL_PORT") ?? "1998") ?? 1998
@@ -149,7 +462,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
         return
     }
     std.sys.Stdio.eprintln("AOL in Blood is ready: http://127.0.0.1:$port_n")
-    provide { std.sys.Host, App.Aol(data_path, web_root) } {
+    provide { std.sys.Host, App.Aol(data_path, web_root, port_n) } {
         http.serve(port_n.to_u16())?
     }
 }

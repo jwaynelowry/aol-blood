@@ -79,6 +79,23 @@ test "a message box blocks everything behind it" {
     assert find_win(a, "weather").is_some()
 }
 
+test "a configured bot appears on the buddy list and waits for a reply" {
+    let a = online_app()
+    a.bots = [aol_blood.bots.PublicBot { name: "CyberPal98", kind: "local", online: true, model: "local" }]
+    let html: str = screen(a)
+    assert html.contains("CyberPal98")
+    im_window(mut a, "CyberPal98", false)
+    let _ = step(mut a, Event { value: "hey pal", ..ev("input", "im-CyberPal98-box", a.now) })
+    let r = click(mut a, "im-send:CyberPal98")
+    assert has_cmd(r, "fetch", "POST")
+    let i: u64 = find_win(a, "im-CyberPal98") ?? 0
+    assert a.wins[i].text == "waiting"
+    assert r.html.contains("CyberPal98 is typing...")
+    let _ = step(mut a, Event { value: "{\"id\":\"j1\"}", status: 200, ..ev("reply", "bot-chat", a.now) })
+    let done = step(mut a, Event { value: "{\"id\":\"j1\",\"state\":\"done\",\"text\":\"<b>yo</b>\"}", status: 200, ..ev("reply", "bot-job", a.now) })
+    assert done.html.contains("&lt;b&gt;yo&lt;/b&gt;") && !done.html.contains("<b>yo</b>")
+}
+
 test "typed text can never become markup" {
     assert esc("<b a='1'>&\"") == "&lt;b a=&#39;1&#39;&gt;&amp;&quot;"
     let a = online_app()

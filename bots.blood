@@ -1,0 +1,286 @@
+namespace aol_blood.bots
+
+// Chat bots: the built-in local buddy, plus optional OpenAI-compatible APIs.
+// This file stays free of network and disk so the browser half can share it.
+
+pub const LOCAL_NAME: str = "CyberPal98"
+pub const LOCAL_PORT: u64 = 18765
+pub const LOCAL_MODEL: str = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+pub const LOCAL_MODEL_SHA256: str = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
+pub const LOCAL_MODEL_BYTES: u64 = 1_117_320_736
+pub const LOCAL_MODEL_URL: str = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+pub const LLAMA_TAG: str = "b13837"
+
+@derive(std.Json, std.Eq)
+pub struct Bot {
+    pub name: str,
+    pub base_url: str,
+    pub api_key: str = "",
+    pub model: str,
+    pub personality: str = "",
+    /// "local" for the built-in buddy, "api" for a user-supplied endpoint.
+    pub kind: str = "api",
+}
+
+/// What the page is allowed to see. Keys never leave the server.
+@derive(std.Json, std.Eq)
+pub struct PublicBot {
+    pub name: str,
+    pub kind: str = "api",
+    pub online: bool = true,
+    pub model: str = "",
+    pub base_url: str = "",
+    pub personality: str = "",
+    pub has_key: bool = false,
+}
+
+@derive(std.Json)
+pub struct BotBook {
+    pub bots: Vec<Bot> = [],
+    pub local_ready: bool = false,
+}
+
+@derive(std.Json)
+pub struct PublicBook {
+    pub bots: Vec<PublicBot> = [],
+    pub local_ready: bool = false,
+    pub local_status: str = "",
+    pub local_got: u64 = 0,
+    pub local_total: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct SetupStatus {
+    pub state: str = "missing",
+    pub message: str = "",
+    pub got: u64 = 0,
+    pub total: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct ChatTurn {
+    pub role: str,
+    pub content: str,
+}
+
+@derive(std.Json)
+pub struct ChatAsk {
+    pub who: str,
+    pub messages: Vec<ChatTurn> = [],
+}
+
+@derive(std.Json)
+pub struct ChatMsg {
+    pub role: str,
+    pub content: str,
+}
+
+@derive(std.Json)
+pub struct ChatReq {
+    pub model: str,
+    pub messages: Vec<ChatMsg>,
+    pub max_tokens: u64 = 80,
+    pub temperature: f64 = 0.75,
+}
+
+@derive(std.Json)
+pub struct ChatChoiceMsg {
+    pub role: str = "",
+    pub content: str = "",
+}
+
+@derive(std.Json)
+pub struct ChatChoice {
+    pub message: ChatChoiceMsg = ChatChoiceMsg {},
+}
+
+@derive(std.Json)
+pub struct ChatResp {
+    pub choices: Vec<ChatChoice> = [],
+}
+
+@derive(std.Json)
+pub struct JobIn {
+    pub kind: str,
+    pub id: str,
+    pub who: str = "",
+    pub data_dir: str = "",
+    pub root: str = "",
+    pub messages: Vec<ChatTurn> = [],
+}
+
+@derive(std.Json)
+pub struct JobOut {
+    pub id: str,
+    pub state: str,
+    pub text: str = "",
+    pub error: str = "",
+}
+
+@derive(std.Json)
+pub struct SaveBotReq {
+    pub name: str,
+    pub base_url: str = "",
+    pub api_key: str = "",
+    pub model: str = "",
+    pub personality: str = "",
+    pub keep_key: bool = false,
+}
+
+pub fn local_personality() -> str {
+    "You are CyberPal98, a kid on America Online in March 1998. Chat like an Instant Message. Keep every reply to one or two short sentences. Use casual chat: hey, lol, brb, ttyl. ASL means age/sex/location, like 16/m/Ohio. The year is 1998: no smartphones, no Netflix, no YouTube. Never say you are an AI, bot, or assistant. Never mention being a language model."
+}
+
+pub fn local_profile() -> str {
+    "Location: somewhere with a 28.8 modem\nHobbies: Instant Messages, mix CDs, late-night chat\nQuote: \"brb, mom needs the phone\"\nRuns on this computer. No account needed."
+}
+
+pub fn fold(name: str) -> str { aol_blood.online.fold_name(name) }
+
+pub fn is_local_name(name: str) -> bool { fold(name) == fold(LOCAL_NAME) }
+
+pub fn public_of(bot: Bot, online: bool) -> PublicBot {
+    PublicBot {
+        name: bot.name.clone(),
+        kind: bot.kind.clone(),
+        online: online,
+        model: bot.model.clone(),
+        base_url: bot.base_url.clone(),
+        personality: bot.personality.clone(),
+        has_key: !bot.api_key.is_empty(),
+    }
+}
+
+pub fn find_bot(book: BotBook, name: str) -> Option<Bot> {
+    let want: str = fold(name)
+    for b in book.bots {
+        if fold(b.name) == want { return .Some(b.clone()) }
+    }
+    .None
+}
+
+pub fn find_public(book: PublicBook, name: str) -> Option<PublicBot> {
+    let want: str = fold(name)
+    for b in book.bots {
+        if fold(b.name) == want { return .Some(b.clone()) }
+    }
+    .None
+}
+
+/// Screen names for bots follow the same rule as members, and cannot steal a built-in buddy.
+pub fn valid_bot_name(name: str) -> bool {
+    if !aol_blood.online.valid_screen_name(name) { return false }
+    if is_local_name(name) { return false }
+    if aol_blood.online.is_buddy(name) { return false }
+    true
+}
+
+pub fn clean_url(url: str) -> str {
+    let text: str = url.trim()
+    if text.ends_with("/") { return text[..text.len() - 1].clone() }
+    text
+}
+
+/// Only http and https, and no spaces or quotes that could break a request.
+pub fn valid_base_url(url: str) -> bool {
+    let text: str = clean_url(url)
+    if text.len() < 10 || text.len() > 200 { return false }
+    let low: str = std.text.ascii_lower_str(text)
+    if !low.starts_with("http://") && !low.starts_with("https://") { return false }
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c <= 32 || c == '"' || c == '\'' || c == '<' || c == '>' { return false }
+    }
+    true
+}
+
+/// Turns a base URL into the OpenAI-compatible chat completions path.
+pub fn chat_url(base: str) -> str {
+    let text: str = clean_url(base)
+    let low: str = std.text.ascii_lower_str(text)
+    if low.ends_with("/chat/completions") { return text }
+    if low.ends_with("/v1") { return "$text/chat/completions" }
+    "$text/v1/chat/completions"
+}
+
+pub fn local_base() -> str { "http://127.0.0.1:$LOCAL_PORT/v1" }
+
+pub fn preset_url(name: str) -> str {
+    match name {
+        "openai" => "https://api.openai.com/v1",
+        "xai" => "https://api.x.ai/v1",
+        "openrouter" => "https://openrouter.ai/api/v1",
+        "ollama" => "http://127.0.0.1:11434/v1",
+        "lmstudio" => "http://127.0.0.1:1234/v1",
+        _ => "",
+    }
+}
+
+/// Host must be this machine. A present Origin must match that host.
+pub fn local_host_ok(host: str, port: u64) -> bool {
+    let h: str = std.text.ascii_lower_str(host.trim())
+    h == "127.0.0.1:$port" || h == "localhost:$port" || (port == 80 && (h == "127.0.0.1" || h == "localhost"))
+}
+
+pub fn origin_ok(origin: str, port: u64) -> bool {
+    if origin.trim().is_empty() { return true }
+    let o: str = std.text.ascii_lower_str(origin.trim())
+    o == "http://127.0.0.1:$port" || o == "http://localhost:$port"
+}
+
+pub fn request_allowed(host: str, origin: str, port: u64) -> bool {
+    local_host_ok(host, port) && origin_ok(origin, port)
+}
+
+/// Drops tags and keeps a reply short enough to feel like an IM.
+pub fn clip_reply(text: str) -> str {
+    let flat: str = text.replace("\r", " ").replace("\n", " ").trim()
+    if flat.is_empty() { return "..." }
+    if flat.len() <= 220 { return flat }
+    let cut: u64 = flat.floor_char_boundary(220)
+    let slice: str = flat[..cut].clone()
+    let stop: u64 = slice.find(". ") ?? slice.len()
+    if stop + 1 < slice.len() && stop > 40 { return slice[..stop + 1].clone() }
+    "$slice..."
+}
+
+pub fn friendly_error(raw: str) -> str {
+    let low: str = std.text.ascii_lower_str(raw)
+    if low.contains("timed out") || low.contains("timeout") {
+        return "The buddy took too long to answer. Try again in a moment."
+    }
+    if low.contains("connection refused") || low.contains("unreachable") || low.contains("dns") {
+        return "Could not reach that chat server. Check the address and try again."
+    }
+    if low.contains("401") || low.contains("403") || low.contains("unauthorized") {
+        return "That server refused the key. Check the API key and try again."
+    }
+    if low.contains("404") {
+        return "That chat address was not found. Check the base URL."
+    }
+    "The buddy could not answer just now. Try again in a moment."
+}
+
+pub fn system_prompt(bot: Bot) -> str {
+    if !bot.personality.trim().is_empty() { return bot.personality.trim() }
+    if bot.kind == "local" { return local_personality() }
+    "You are ${bot.name}, chatting by Instant Message. Keep replies short, one or two sentences."
+}
+
+pub fn build_messages(bot: Bot, turns: Vec<ChatTurn>) -> Vec<ChatMsg> {
+    let out: Vec<ChatMsg> = [ChatMsg { role: "system", content: system_prompt(bot) }]
+    let start: u64 = if turns.len() > 16 { turns.len() - 16 } else { 0 }
+    for i in start..turns.len() {
+        let t = turns[i].clone()
+        let role: str = if t.role == "assistant" { "assistant" } else { "user" }
+        if t.content.trim().is_empty() { continue }
+        out.push(ChatMsg { role: role, content: t.content.trim() })
+    }
+    out
+}
+
+pub fn reply_from_json(text: str) -> str {
+    let parsed = std.json.decode<ChatResp>(text) ?? ChatResp {}
+    if parsed.choices.is_empty() { return "" }
+    clip_reply(parsed.choices[0].message.content)
+}

@@ -156,6 +156,11 @@ textarea { resize: none; display: block; }
 .log .me { color: #0000d0; font-weight: bold; }
 .log .them { color: #d00000; font-weight: bold; }
 .log .host { color: #006000; font-weight: bold; }
+.wait { color: #555; font-style: italic; padding: 2px 0 4px; }
+.bots-setup label { display: flex; flex-direction: column; gap: 2px; font-weight: bold; }
+.bots-setup hr { border: 0; border-top: 1px solid var(--lo); border-bottom: 1px solid #fff; margin: 4px 0; }
+.bots-setup .wrap { flex-wrap: wrap; }
+.bots-setup .err { color: #b00000; }
 .fmt { display: flex; gap: 1px; padding: 3px 0; }
 .fmt button { width: 22px; padding: 0; }
 .people { list-style: none; margin: 0; padding: 3px; }

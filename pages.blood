@@ -188,10 +188,10 @@ pub fn menu_items(a: App, name: str) -> Vec<Item> {
         "Help" => [Item { label: "Member Services", action: "go:help" }, Item { label: "Setup...", action: "setup" }, Item { label: "" }, Item { label: "About America Online", action: "about" }],
         "Mail Center" => [Item { label: "Read Mail", action: "go:mail", online: true }, Item { label: "Write Mail", action: "go:write", online: true }],
         "My Files" => [Item { label: "Download Manager", action: "go:download", online: true }],
-        "My AOL" => [Item { label: "Buddy List", action: "go:buddies", online: true }, Item { label: "My Profile", action: "profile", online: true }, Item { label: "Modem Setup", action: "setup" }],
+        "My AOL" => [Item { label: "Buddy List", action: "go:buddies", online: true }, Item { label: "AI Buddy...", action: "bots", online: true }, Item { label: "My Profile", action: "profile", online: true }, Item { label: "Modem Setup", action: "setup" }],
         "Favorites" => [Item { label: "Town Square Chat", action: "go:chat", online: true }, Item { label: "Angel's Home Page", action: "go:web", online: true }, Item { label: "Games", action: "go:channel:games", online: true }, Item { label: "Modem Sounds", action: "go:modem", online: true }],
         "Internet" => [Item { label: "Go to the Web", action: "go:web", online: true }, Item { label: "Keyword or Address...", action: "keyword", online: true }],
-        "People" => [Item { label: "Town Square Chat", action: "go:chat", online: true }, Item { label: "Instant Message...", action: "go:im", online: true }, Item { label: "Buddy List", action: "go:buddies", online: true }],
+        "People" => [Item { label: "Town Square Chat", action: "go:chat", online: true }, Item { label: "Instant Message...", action: "go:im", online: true }, Item { label: "Buddy List", action: "go:buddies", online: true }, Item { label: "AI Buddy...", action: "bots", online: true }],
         "Start" => [Item { label: "America Online", action: "app-show" }, Item { label: "" }, Item { label: "Shut Down...", action: "shutdown" }],
         _ => [],
     }
@@ -248,6 +248,7 @@ fn window(a: App, w: Win, active: bool) -> str {
         .Read => read_page(w),
         .Write => write_page(a, w),
         .Buddies => buddies_page(a),
+        .Bots => bots_page(a),
         .Im => im_page(a, w),
         .Chat => chat_page(a, w),
         .Weather => weather_page(),
@@ -421,8 +422,56 @@ fn buddies_page(a: App) -> str {
         }
         out.push("<h3>$group ($on/$total)</h3>$rows")
     }
+    if !a.bots.is_empty() {
+        let rows: str = ""
+        for b in a.bots {
+            let class: str = flag(b.name == a.buddy, "sel")
+            rows.push("<button type='button' id='buddy-${esc(b.name)}' class='$class' data-do='buddy:${esc(b.name)}' data-double='im:${esc(b.name)}'>${esc(b.name)}</button>")
+        }
+        out.push("<h3>Bots (${a.bots.len()}/${a.bots.len()})</h3>$rows")
+    }
     let slim: str = "class='grow' style='padding:0'"
-    out.push("</div><div class='row' style='gap:3px'>${button("buddy-im", "IM", slim)}${button("buddy-profile", "Profile", slim)}${button("go:chat", "Chat", slim)}</div></div>")
+    out.push("</div><div class='row' style='gap:3px'>${button("buddy-im", "IM", slim)}${button("buddy-profile", "Profile", slim)}${button("go:chat", "Chat", slim)}</div>")
+    out.push("<div class='row' style='gap:3px;padding-top:3px'>${button("bots", "AI Buddy...", "class='grow' style='padding:0'")}</div></div>")
+    out
+}
+
+fn bots_page(a: App) -> str {
+    let pct: u64 = if a.local_total > 0 { a.local_got * 100 / a.local_total } else { 0 }
+    if pct > 100 { pct = 100 }
+    let status: str = if a.local_status.is_empty() { "CyberPal98 is a small local buddy. No account or API key." } else { a.local_status.clone() }
+    let out: str = "<div class='pad col grow bots-setup'>"
+    out.push("<b>Local buddy</b>")
+    out.push("<p>${esc(status)}</p>")
+    out.push("<div class='bar'><i style='width:$pct%'></i></div>")
+    if a.local_ready {
+        out.push("<p>CyberPal98 is on your Buddy List. Double-click the name to chat.</p>")
+    } else {
+        out.push("<div class='row'>${button("buddy-setup", "Get CyberPal98", "style='font-weight:bold'")}</div>")
+        out.push("<small>Downloads about 1.1 GB once, then chats on this computer.</small>")
+    }
+    out.push("<hr>")
+    out.push("<b>Optional: add your own chat API</b>")
+    out.push("<small>OpenAI-compatible servers such as OpenAI, xAI, OpenRouter, Ollama or LM Studio.</small>")
+    out.push("<div class='row wrap'>${button("bot-preset:openai", "OpenAI", "")}${button("bot-preset:xai", "xAI", "")}${button("bot-preset:openrouter", "OpenRouter", "")}${button("bot-preset:ollama", "Ollama", "")}${button("bot-preset:lmstudio", "LM Studio", "")}</div>")
+    out.push("<label>Screen name:${input(a, "bot-name", "Bot screen name", "maxlength='16'")}</label>")
+    out.push("<label>API base URL:${input(a, "bot-url", "API base URL", "")}</label>")
+    out.push("<label>API key (optional for local servers):<input id='bot-key' data-field type='password' aria-label='API key' value='${esc(field(a, "bot-key"))}' autocomplete='off'></label>")
+    out.push("<label>Model:${input(a, "bot-model", "Model", "")}</label>")
+    out.push("<label>Personality (optional):${input(a, "bot-person", "Personality", "")}</label>")
+    if !a.bot_error.is_empty() { out.push("<div class='err' role='alert'>${esc(a.bot_error)}</div>") }
+    out.push("<div class='row'>${button("bot-save", "Save Buddy", "style='font-weight:bold'")}</div>")
+    let extra: bool = false
+    for b in a.bots { if b.kind != "local" { extra = true } }
+    if extra {
+        out.push("<div class='well' style='max-height:90px'>")
+        for b in a.bots {
+            if b.kind == "local" { continue }
+            out.push("<div class='row'><span class='grow'>${esc(b.name)}</span>${button("bot-edit:${b.name}", "Edit", "")}${button("bot-delete:${b.name}", "Remove", "")}</div>")
+        }
+        out.push("</div>")
+    }
+    out.push("</div>")
     out
 }
 
@@ -437,7 +486,9 @@ fn log(w: Win) -> str {
 fn im_page(a: App, w: Win) -> str {
     let who: str = w.arg.clone()
     let box_id: str = "${w.id}-box"
-    let out: str = "<div class='pad col grow'>${log(w)}<textarea id='$box_id' data-field rows='3' style='width:100%' aria-label='Message to $who'>${esc(field(a, box_id))}</textarea>"
+    let out: str = "<div class='pad col grow'>${log(w)}"
+    if w.text == "waiting" { out.push("<div class='wait' role='status'>${esc(who)} is typing...</div>") }
+    out.push("<textarea id='$box_id' data-field rows='3' style='width:100%' aria-label='Message to $who'>${esc(field(a, box_id))}</textarea>")
     out.push("<div class='row'>${button("im-send:$who", "Send", "style='font-weight:bold'")}${button("profile:$who", "Get Profile", "")}${button("close:${w.id}", "Cancel", "style='margin-left:auto'")}</div></div>")
     out
 }
