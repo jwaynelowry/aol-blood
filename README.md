@@ -2,7 +2,9 @@
 
 America Online, circa 1998, rebuilt with a server written in [Blood](https://github.com/anomalyco/blood). Pick a screen name, click SIGN ON, and listen to the modem.
 
-![Welcome screen](docs/welcome.png)
+[![Welcome screen. Click to open the demo video.](docs/welcome.png)](docs/demo.mp4)
+
+**[Watch the demo video](docs/demo.mp4)** (88 seconds, with sound)
 
 ## The modem
 
