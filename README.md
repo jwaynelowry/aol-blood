@@ -105,4 +105,10 @@ Everything runs on your computer. Built-in buddies are scripted. CyberPal98 is a
 
 The icons were drawn for this project. The four voice lines were generated with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), not taken from AOL.
 
+## License and contributing
+
+The code is under the [MIT License](LICENSE). Anyone can use, change and share it, as long as the license notice stays with it. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+CyberPal98 downloads [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) and [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) (Apache 2.0). They are not part of this repo and keep their own licenses.
+
 This is a fan-made tribute. It is not affiliated with or endorsed by AOL, whose names and marks belong to their owners.
