@@ -1,0 +1,102 @@
+namespace aol_blood.wire
+
+// What the page and a relay say to each other. Both programs share this file.
+//
+// Every call is a POST with one JSON `Ask`. The key travels in the body, so the
+// browser sends no cookies and needs no special headers.
+
+@derive(std.Json)
+pub struct Ask {
+    /// The account key. Whoever holds it owns the screen name.
+    pub key: str = "",
+    /// Which sign-on this is. A newer one replaces it.
+    pub session: str = "",
+    /// The last message already shown; the relay forgets everything up to it.
+    pub ack: u64 = 0,
+    /// The other member, or the screen name being registered.
+    pub name: str = "",
+    pub text: str = "",
+    pub invite: str = "",
+    /// For /v1/buddy: add, accept, decline, remove, block or unblock.
+    pub op: str = "",
+}
+
+@derive(std.Json, std.Eq)
+pub struct Msg {
+    pub id: u64,
+    pub from: str,
+    pub text: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Pal {
+    pub name: str,
+    pub online: bool = false,
+}
+
+/// Everything the page needs to draw your side of the relay.
+@derive(std.Json)
+pub struct News {
+    pub messages: Vec<Msg> = [],
+    pub pals: Vec<Pal> = [],
+    pub requests: Vec<str> = [],
+    pub blocked: Vec<str> = [],
+}
+
+/// The answer to registering (`key`), signing on (`session`) and buddy changes (`note`).
+@derive(std.Json)
+pub struct Done {
+    pub name: str = "",
+    pub key: str = "",
+    pub session: str = "",
+    pub note: str = "",
+}
+
+/// A relay account as this computer remembers it.
+@derive(std.Json)
+pub struct Login {
+    pub url: str = "",
+    pub key: str = "",
+    pub name: str = "",
+}
+
+pub const MAX_TEXT: u64 = 1000
+/// The page checks in this often.
+pub const POLL_MS: i64 = 2000
+
+/// Four numbers from 0 to 255, or `.None`.
+fn ipv4(host: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    let part: str = ""
+    for i in 0..host.len() + 1 {
+        let c: u8 = if i < host.len() { host.byte(i) } else { '.' }
+        if c >= '0' && c <= '9' {
+            part.push_byte(c)
+            if part.len() > 3 { return .None }
+        } else if c == '.' {
+            let n: u64 = std.num.parse_u64(part) ?? 999
+            if n > 255 { return .None }
+            out.push(n)
+            part = ""
+        } else {
+            return .None
+        }
+    }
+    if out.len() == 4 { .Some(out) } else { .None }
+}
+
+/// This computer, a home network, or a private network such as Tailscale.
+pub fn is_private_host(host: str) -> bool {
+    if host == "localhost" { return true }
+    let .Some(ip) = ipv4(host) else { return false }
+    ip[0] == 127 || ip[0] == 10 || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) || (ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127)
+}
+
+/// Relays on the internet must use https, or anyone on the way could copy the key.
+pub fn relay_url(raw: str) -> Option<str> {
+    let url: str = aol_blood.bots.clean_url(raw)
+    if !aol_blood.bots.valid_base_url(url) || url.contains("@") || url.contains("?") || url.contains("#") { return .None }
+    let low: str = std.text.ascii_lower_str(url)
+    if low.starts_with("https://") { return .Some(url) }
+    if is_private_host(aol_blood.bots.url_host(url)) { .Some(url) } else { .None }
+}

@@ -1,0 +1,136 @@
+namespace aol_blood.hub
+
+/// Ann, Bob and Cat, all signed on. Each key is the name.
+fn three() -> Hub fails { Refused } {
+    let h = Hub { book: Book {} }
+    for n in ["Ann", "Bob", "Cat"] {
+        register(mut h, n, n)?
+        sign_on(mut h, fold(n), "s1", 0)?
+    }
+    h
+}
+
+fn friends() -> Hub fails { Refused } {
+    let h = three()?
+    let _ = buddy(mut h, "ann", "add", "Bob", 0)?
+    let _ = buddy(mut h, "bob", "accept", "Ann", 0)?
+    h
+}
+
+fn why(r: Refused) -> str {
+    match r { .No { why } => why.clone(), .BadKey => "bad key", .Elsewhere => "elsewhere", .SignOnAgain => "again", .TooFast => "fast" }
+}
+
+fn try_send(mut h: Hub, who: str, to: str, now: u64) -> str {
+    send(mut h, who, "s1", to, "hi", now) catch { r => return why(r) }
+    "sent"
+}
+
+test "strangers cannot message until a request is accepted" {
+    let h = three()?
+    assert try_send(mut h, "ann", "Bob", 1) == "Bob is not currently signed on."
+    let _ = buddy(mut h, "ann", "add", "bob", 1)?
+    assert try_send(mut h, "ann", "Bob", 1) != "sent"
+    assert poll(mut h, "bob", "s1", 0, 1)?.requests == ["Ann"]
+    let _ = buddy(mut h, "bob", "accept", "Ann", 1)?
+    assert try_send(mut h, "ann", "Bob", 1) == "sent"
+    assert try_send(mut h, "bob", "Ann", 1) == "sent"
+    assert try_send(mut h, "cat", "Ann", 1) != "sent"
+}
+
+test "nobody can accept a request that was never made" {
+    let h = three()?
+    let said: str = buddy(mut h, "ann", "accept", "Bob", 1) catch { r => why(r) }
+    assert said == "Bob has not asked to be your buddy."
+    assert h.book.accounts[0].pals.is_empty() && h.book.accounts[1].pals.is_empty()
+}
+
+test "a message is repeated until it is confirmed, then forgotten" {
+    let h = friends()?
+    send(mut h, "ann", "s1", "Bob", "one", 1)?
+    send(mut h, "ann", "s1", "Bob", "two", 1)?
+    let first = poll(mut h, "bob", "s1", 0, 2)?
+    assert first.messages.len() == 2 && first.messages[0].text == "one" && first.messages[0].from == "Ann"
+    assert poll(mut h, "bob", "s1", 1, 3)?.messages.len() == 1
+    assert poll(mut h, "bob", "s1", 2, 4)?.messages.is_empty()
+    assert h.live[1].queue.is_empty()
+    assert !std.json.encode(h.book).contains("one")
+}
+
+test "blocking is silent and drops waiting messages" {
+    let h = friends()?
+    send(mut h, "ann", "s1", "Bob", "rude", 1)?
+    let _ = buddy(mut h, "bob", "block", "Ann", 2)?
+    assert poll(mut h, "bob", "s1", 0, 3)?.messages.is_empty()
+    assert try_send(mut h, "ann", "Bob", 3) == "Bob is not currently signed on."
+    assert buddy(mut h, "ann", "add", "Bob", 3)? == "Asked Bob. You can chat once they accept."
+    let bob = poll(mut h, "bob", "s1", 0, 4)?
+    assert bob.requests.is_empty() && bob.blocked == ["Ann"] && bob.pals.is_empty()
+}
+
+test "members go offline when they stop checking in" {
+    let h = friends()?
+    let _ = poll(mut h, "ann", "s1", 0, AWAY_MS - 1)?
+    assert poll(mut h, "ann", "s1", 0, AWAY_MS + 1)?.pals == [aol_blood.wire.Pal { name: "Bob", online: false }]
+    assert try_send(mut h, "ann", "Bob", AWAY_MS + 1) == "Bob is not currently signed on."
+}
+
+test "a newer sign-on takes over, and a restart asks for a new one" {
+    let h = friends()?
+    sign_on(mut h, "bob", "s2", 5)?
+    let _ = poll(mut h, "bob", "s1", 0, 6) catch { r => {
+        assert why(r) == "elsewhere"
+        aol_blood.wire.News {}
+    } }
+    let _ = poll(mut h, "bob", "s2", 0, 6)?
+    sign_off(mut h, "bob")
+    let _ = poll(mut h, "bob", "s2", 0, 7) catch { r => {
+        assert why(r) == "again"
+        aol_blood.wire.News {}
+    } }
+}
+
+test "flooding is refused and the budget comes back" {
+    let h = friends()?
+    let sent: u64 = 0
+    for _ in 0..60 { if try_send(mut h, "ann", "Bob", 10) == "sent" { sent += 1 } }
+    assert sent > 5 && sent < 25
+    assert try_send(mut h, "ann", "Bob", 10) == "fast"
+    assert try_send(mut h, "ann", "Bob", 5000) == "sent"
+    // One noisy member does not slow the others down.
+    assert try_send(mut h, "bob", "Ann", 10) == "sent"
+}
+
+test "names are unique, reserved and retired" {
+    let h = three()?
+    assert name_problem(h, "A nn") == "That screen name is taken. Please choose another."
+    assert !name_problem(h, "AOL Staff").is_empty() && !name_problem(h, "SkaterDude82").is_empty() && !name_problem(h, "Online Host").is_empty()
+    assert !name_problem(h, "<b>").is_empty() && name_problem(h, "WikiWayne").is_empty()
+    let _ = buddy(mut h, "bob", "add", "Ann", 1)?
+    forget(mut h, "bob")
+    assert !name_problem(h, "Bob").is_empty()
+    assert poll(mut h, "ann", "s1", 0, 2)?.requests.is_empty()
+    assert !std.json.encode(h.book).contains("\"Bob\"")
+}
+
+test "keys are stored only as hashes" {
+    let h = Hub { book: Book {} }
+    register(mut h, "Ann", "very-secret")?
+    assert !std.json.encode(h.book).contains("very-secret")
+    assert who_is(h, "very-secret")? == "ann"
+    assert clean_invite(" AB12c-3D ") == "ab12c3d"
+}
+
+test "internet relays need https; home networks do not" {
+    assert aol_blood.wire.relay_url("https://relay.example.com/") == .Some("https://relay.example.com")
+    assert aol_blood.wire.relay_url("http://127.0.0.1:1999") is .Some(_)
+    assert aol_blood.wire.relay_url("http://192.168.1.20:1999") is .Some(_)
+    assert aol_blood.wire.relay_url("http://100.101.1.2:1999") is .Some(_)
+    for bad in ["http://relay.example.com", "http://10.evil.com", "http://192.168.1.20.evil.com", "http://127.0.0.1@evil.com", "http://172.32.0.1", "http://8.8.8.8", "javascript:alert(1)", ""] {
+        assert aol_blood.wire.relay_url(bad) is .None
+    }
+}
+
+test "reports lose their control characters before they reach a terminal" {
+    assert aol_blood.relay.plain("a\x1b[2Jb\nc") == "a[2Jb\nc"
+}

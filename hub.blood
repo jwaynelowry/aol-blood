@@ -1,0 +1,280 @@
+namespace aol_blood.hub
+
+// The rules of the relay, with no network and no disk, so tests can run them.
+//
+//   * Two people can message each other only after one asks and the other accepts.
+//   * Messages wait in memory until the page has shown them, then they are gone.
+//   * A blocked person is told you are not signed on. They never learn why.
+
+@derive(std.Json)
+pub struct Account {
+    pub name: str,
+    /// SHA-256 of the account key. The key itself is never kept.
+    pub key_hash: str,
+    pub pals: Vec<str> = [],
+    pub requests: Vec<str> = [],
+    pub blocked: Vec<str> = [],
+}
+
+/// The part that is saved. It never holds a message.
+@derive(std.Json)
+pub struct Book {
+    pub accounts: Vec<Account> = [],
+    /// Deleted names, so nobody can come back as someone else.
+    pub retired: Vec<str> = [],
+}
+
+/// One signed-on member. Kept in memory only.
+pub struct Live {
+    pub who: str,
+    pub session: str,
+    pub seen: u64,
+    pub last_id: u64 = 0,
+    pub queue: Vec<aol_blood.wire.Msg> = [],
+}
+
+/// How much a member may still ask for. It refills over time.
+pub struct Budget {
+    pub who: str,
+    pub left: u64,
+    pub at: u64,
+}
+
+pub struct Hub {
+    pub book: Book,
+    pub live: Vec<Live> = [],
+    pub budgets: Vec<Budget> = [],
+}
+
+pub enum Refused {
+    /// 400: the request makes no sense, with a reason to show.
+    No { why: str }
+    /// 401: no account has this key.
+    BadKey
+    /// 409: a newer sign-on took over.
+    Elsewhere
+    /// 410: the relay restarted or signed this member off. Sign on again.
+    SignOnAgain
+    /// 429: too much, too fast.
+    TooFast
+}
+
+/// Without a check-in for this long, a member shows as signed off.
+pub const AWAY_MS: u64 = 30_000
+pub const MAX_QUEUE: u64 = 100
+pub const MAX_PALS: u64 = 200
+pub const MAX_REQUESTS: u64 = 50
+pub const MAX_BLOCKED: u64 = 500
+const BUDGET: u64 = 40
+const REFILL_MS: u64 = 500
+
+pub fn fold(name: str) -> str { aol_blood.online.fold_name(name) }
+
+/// Names that would pass for staff or for one of the scripted characters.
+pub fn reserved(name: str) -> bool {
+    let n: str = fold(name)
+    if n.starts_with("aol") || n.starts_with("americaonline") { return true }
+    for w in ["admin", "administrator", "moderator", "staff", "support", "system", "relay", "host", "onlinehost", "memberservices", "maildelivery"] {
+        if n == w { return true }
+    }
+    if aol_blood.online.is_buddy(name) || aol_blood.bots.is_local_name(name) { return true }
+    for p in aol_blood.online.room().people { if fold(p) == n { return true } }
+    false
+}
+
+pub fn hash(secret: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(secret))) }
+
+/// Invite codes are read aloud and retyped, so case, dashes and spaces do not count.
+pub fn clean_invite(code: str) -> str { fold(code).replace("-", "") }
+
+pub fn find(b: Book, who: str) -> Option<u64> {
+    for i in 0..b.accounts.len() { if fold(b.accounts[i].name) == who { return .Some(i) } }
+    .None
+}
+
+fn live_at(h: Hub, who: str) -> Option<u64> {
+    for i in 0..h.live.len() { if h.live[i].who == who { return .Some(i) } }
+    .None
+}
+
+pub fn is_on(h: Hub, who: str, now: u64) -> bool {
+    if live_at(h, who) is .Some(i) { return now < h.live[i].seen + AWAY_MS }
+    false
+}
+
+fn without(list: Vec<str>, who: str) -> Vec<str> {
+    list.filter { x => x != who }
+}
+
+fn show(b: Book, list: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for who in list { if find(b, who) is .Some(i) { out.push(b.accounts[i].name.clone()) } }
+    out
+}
+
+/// Takes `cost` from a member's budget.
+fn spend(mut h: Hub, who: str, cost: u64, now: u64) fails { Refused } {
+    for b in mut h.budgets {
+        if b.who != who { continue }
+        let back: u64 = (now - b.at) / REFILL_MS
+        b.at += back * REFILL_MS
+        b.left = if b.left + back > BUDGET { BUDGET } else { b.left + back }
+        if b.left < cost { fail Refused.TooFast }
+        b.left -= cost
+        return
+    }
+    h.budgets.push(Budget { who: who.clone(), left: BUDGET - cost, at: now })
+}
+
+/// Why a name cannot be registered, or "" when it can.
+pub fn name_problem(h: Hub, name: str) -> str {
+    if !aol_blood.online.valid_screen_name(name) { return "Screen names are 3 to 16 letters, numbers or spaces, and start with a letter." }
+    if reserved(name) { return "That screen name is reserved. Please choose another." }
+    if find(h.book, fold(name)) is .Some(_) || h.book.retired.contains(fold(name)) { return "That screen name is taken. Please choose another." }
+    ""
+}
+
+/// The caller has already checked the invite and made the key.
+pub fn register(mut h: Hub, name: str, key: str) fails { Refused } {
+    let why: str = name_problem(h, name)
+    if !why.is_empty() { fail Refused.No { why: why } }
+    h.book.accounts.push(Account { name: name.trim(), key_hash: hash(key) })
+}
+
+/// The folded name of the member who holds this key.
+pub fn who_is(h: Hub, key: str) -> str fails { Refused } {
+    let want: str = hash(key)
+    for a in h.book.accounts { if a.key_hash == want { return fold(a.name) } }
+    fail Refused.BadKey
+}
+
+pub fn sign_on(mut h: Hub, who: str, session: str, now: u64) fails { Refused } {
+    spend(mut h, who, 5, now)?
+    // Anything not shown yet carries over to the new session.
+    if live_at(h, who) is .Some(i) {
+        h.live[i].session = session.clone()
+        h.live[i].seen = now
+        return
+    }
+    h.live.push(Live { who: who.clone(), session: session.clone(), seen: now })
+}
+
+fn check_session(h: Hub, who: str, session: str) -> u64 fails { Refused } {
+    let .Some(i) = live_at(h, who) else { fail Refused.SignOnAgain }
+    if h.live[i].session != session { fail Refused.Elsewhere }
+    i
+}
+
+pub fn sign_off(mut h: Hub, who: str) {
+    let gone: str = who.clone()
+    h.live.retain { l => l.who != gone }
+}
+
+pub fn poll(mut h: Hub, who: str, session: str, ack: u64, now: u64) -> aol_blood.wire.News fails { Refused } {
+    let i: u64 = check_session(h, who, session)?
+    spend(mut h, who, 1, now)?
+    h.live[i].seen = now
+    h.live[i].queue.retain { m => m.id > ack }
+    let .Some(me) = find(h.book, who) else { fail Refused.BadKey }
+    let pals: Vec<aol_blood.wire.Pal> = []
+    for p in h.book.accounts[me].pals {
+        if find(h.book, p) is .Some(j) { pals.push(aol_blood.wire.Pal { name: h.book.accounts[j].name.clone(), online: is_on(h, p, now) }) }
+    }
+    aol_blood.wire.News {
+        messages: h.live[i].queue.clone(),
+        pals: pals,
+        requests: show(h.book, h.book.accounts[me].requests),
+        blocked: show(h.book, h.book.accounts[me].blocked),
+    }
+}
+
+pub fn send(mut h: Hub, who: str, session: str, to: str, text: str, now: u64) fails { Refused } {
+    let _ = check_session(h, who, session)?
+    let words: str = text.trim()
+    if words.is_empty() { fail Refused.No { why: "Type a message first." } }
+    if words.len() > aol_blood.wire.MAX_TEXT { fail Refused.No { why: "That message is too long." } }
+    spend(mut h, who, 2, now)?
+    let them: str = fold(to)
+    let .Some(me) = find(h.book, who) else { fail Refused.BadKey }
+    let sent: bool = false
+    // Not a buddy, blocked and signed off all look the same from here.
+    if h.book.accounts[me].pals.contains(them) && is_on(h, them, now) {
+        if live_at(h, them) is .Some(i) {
+            if h.live[i].queue.len() >= MAX_QUEUE { fail Refused.No { why: "$to has too many messages waiting. Try again in a moment." } }
+            h.live[i].last_id += 1
+            let id: u64 = h.live[i].last_id
+            h.live[i].queue.push(aol_blood.wire.Msg { id: id, from: h.book.accounts[me].name.clone(), text: words })
+            sent = true
+        }
+    }
+    if !sent { fail Refused.No { why: "$to is not currently signed on." } }
+}
+
+/// Changes a buddy. Returns what to tell the member.
+pub fn buddy(mut h: Hub, who: str, op: str, name: str, now: u64) -> str fails { Refused } {
+    spend(mut h, who, 4, now)?
+    let them: str = fold(name)
+    let .Some(me) = find(h.book, who) else { fail Refused.BadKey }
+    let .Some(it) = find(h.book, them) else { fail Refused.No { why: "Nobody on this relay is called ${name.trim()}." } }
+    if me == it { fail Refused.No { why: "That is you." } }
+    let shown: str = h.book.accounts[it].name.clone()
+    let asked: bool = h.book.accounts[me].requests.contains(them)
+    if op == "add" || op == "accept" {
+        if h.book.accounts[me].pals.contains(them) { return "$shown is already your buddy." }
+        if h.book.accounts[me].blocked.contains(them) { fail Refused.No { why: "You blocked $shown. Unblock them first." } }
+        if h.book.accounts[me].pals.len() >= MAX_PALS { fail Refused.No { why: "Your Buddy List is full." } }
+        if asked {
+            if h.book.accounts[it].pals.len() >= MAX_PALS { fail Refused.No { why: "$shown has a full Buddy List." } }
+            h.book.accounts[me].requests = without(h.book.accounts[me].requests, them)
+            h.book.accounts[me].pals.push(them)
+            h.book.accounts[it].requests = without(h.book.accounts[it].requests, who)
+            h.book.accounts[it].pals.push(who.clone())
+            return "$shown is now your buddy."
+        }
+        if op == "accept" { fail Refused.No { why: "$shown has not asked to be your buddy." } }
+        // A blocked or repeated request gets the same answer as a new one.
+        let quiet: bool = h.book.accounts[it].blocked.contains(who) || h.book.accounts[it].requests.contains(who) || h.book.accounts[it].requests.len() >= MAX_REQUESTS
+        if !quiet { h.book.accounts[it].requests.push(who.clone()) }
+        return "Asked $shown. You can chat once they accept."
+    }
+    if op == "decline" {
+        h.book.accounts[me].requests = without(h.book.accounts[me].requests, them)
+        return "Declined $shown. They are not told."
+    }
+    if op == "unblock" {
+        h.book.accounts[me].blocked = without(h.book.accounts[me].blocked, them)
+        return "Unblocked $shown."
+    }
+    if op != "remove" && op != "block" { fail Refused.No { why: "Unknown request." } }
+    if op == "block" && !h.book.accounts[me].blocked.contains(them) {
+        if h.book.accounts[me].blocked.len() >= MAX_BLOCKED { fail Refused.No { why: "Your block list is full." } }
+        h.book.accounts[me].blocked.push(them.clone())
+    }
+    h.book.accounts[me].pals = without(h.book.accounts[me].pals, them)
+    h.book.accounts[me].requests = without(h.book.accounts[me].requests, them)
+    h.book.accounts[it].pals = without(h.book.accounts[it].pals, who)
+    h.book.accounts[it].requests = without(h.book.accounts[it].requests, who)
+    // Anything they sent that has not been shown yet goes too.
+    if live_at(h, who) is .Some(i) { h.live[i].queue.retain { m => fold(m.from) != them } }
+    if op == "block" { "Blocked $shown." } else { "Removed $shown." }
+}
+
+/// Checks a report and charges for it. The caller stores it.
+pub fn report(mut h: Hub, who: str, name: str, now: u64) fails { Refused } {
+    if find(h.book, fold(name)) is .None { fail Refused.No { why: "Nobody on this relay is called ${name.trim()}." } }
+    spend(mut h, who, 30, now)?
+}
+
+/// Deletes an account and every mention of it. The name is retired.
+pub fn forget(mut h: Hub, who: str) {
+    let gone: str = who.clone()
+    h.book.accounts.retain { a => fold(a.name) != gone }
+    for a in mut h.book.accounts {
+        a.pals = without(a.pals, gone)
+        a.requests = without(a.requests, gone)
+        a.blocked = without(a.blocked, gone)
+    }
+    for l in mut h.live { l.queue.retain { m => fold(m.from) != gone } }
+    h.book.retired.push(gone.clone())
+    sign_off(mut h, gone)
+}

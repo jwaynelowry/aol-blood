@@ -45,3 +45,11 @@ jobs:
           curl -fsS -o /dev/null http://127.0.0.1:1998/assets/aol.wasm
           curl -fsS "http://127.0.0.1:1998/audio/dial.wav?number=5552368" | head -c 4 | grep -q RIFF
           kill "$server"
+      - name: Start the relay and join it
+        run: |
+          code=$(./aol_relay invite)
+          ./aol_relay & relay=$!
+          sleep 2
+          curl -fsS http://127.0.0.1:1999/v1/register -d "{\"name\":\"Tester\",\"invite\":\"$code\"}" | grep -q '"key"'
+          ! curl -fsS http://127.0.0.1:1999/v1/register -d "{\"name\":\"Tester2\",\"invite\":\"$code\"}"
+          kill "$relay"

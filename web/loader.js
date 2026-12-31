@@ -4,11 +4,15 @@
 
 const root = document.getElementById('root');
 const encoder = new TextEncoder(), decoder = new TextDecoder();
-let blood, handle, timer, grabbed = false, moving = null, hovered = null;
+let blood, handle, grabbed = false, moving = null, hovered = null;
+
+// Browsers slow the timers of a hidden tab to one a minute, but not a worker's.
+const clock = new Worker(URL.createObjectURL(new Blob(['let t; onmessage = e => { clearTimeout(t); t = setTimeout(postMessage, e.data, 0); };'])));
+clock.onmessage = () => send('tick');
 
 function crash(error) {
   console.error(error);
-  clearTimeout(timer);
+  clock.terminate();
   blood = null;
   root.innerHTML = '<div id="off"><p>This program has performed an illegal operation<br>and will be shut down.<br><br>Reload the page to start again.</p></div>';
 }
@@ -37,8 +41,7 @@ function send(kind, more = {}) {
   if (reply.html) draw(reply.html);
   grabbed = reply.grab;
   for (const c of reply.cmds) commands[c.op](c.a, c.b, c.c, c.d);
-  clearTimeout(timer);
-  timer = setTimeout(send, reply.wake, 'tick');
+  clock.postMessage(reply.wake);
   const after = workspace();
   if (after[0] && String(after) !== String(size)) send('size');
   return reply.prevent;

@@ -31,6 +31,6 @@ For anything big, open an issue first so nobody does the work twice.
 
 - App behavior belongs in Blood. `web/loader.js` only passes messages between Blood and the browser.
 - Do not add AOL's own logos, artwork, recordings or other material you do not have the right to share.
-- Never commit API keys or anything from `data/`.
+- Never commit API keys or anything from `data/` or `relay-data/`.
 
 By contributing, you agree that your work is shared under the project's [MIT License](LICENSE).

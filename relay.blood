@@ -1,0 +1,224 @@
+namespace aol_blood.relay
+
+// aol_relay: a small shared server that lets people IM each other.
+//
+//   ./aol_relay                 run the relay
+//   ./aol_relay invite [count]  make invite codes; each works once
+//   ./aol_relay reports         read what members reported
+//   ./aol_relay ban NAME        lock a member out (also: unban NAME)
+//
+// The admin commands only touch files, so they work while the relay runs.
+// This is a separate program from aol_blood on purpose. That one holds your
+// mailbox and API keys and must stay on your own computer.
+
+@derive(std.Json)
+pub struct Report {
+    pub from: str,
+    pub about: str,
+    pub text: str,
+}
+
+fn reply(move r: http.Response) -> http.Response {
+    // Any page may ask: the key is in the request, never in a cookie.
+    r.with_header("Access-Control-Allow-Origin", "*").with_header("Cache-Control", "no-store")
+}
+
+fn err(status: u16, message: str) -> http.Response { reply(http.Response.json(status, aol_blood.ErrorResp { error: message.clone() })) }
+
+fn refused(r: aol_blood.hub.Refused) -> http.Response {
+    match r {
+        .No { why } => err(400, why),
+        .BadKey => err(401, "This relay does not know that account key."),
+        .Elsewhere => err(409, "You signed on at another location."),
+        .SignOnAgain => err(410, "Please sign on again."),
+        .TooFast => err(429, "Slow down a little, then try again."),
+    }
+}
+
+fn secret(bytes: u64) -> str needs { std.sys.Random } {
+    // An empty result makes the caller stop. It must never fall back to something guessable.
+    let raw = std.sys.Random.bytes(bytes) ?? []
+    if raw.len() != bytes { return "" }
+    std.enc.hex_str(raw)
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn load(dir: str) -> aol_blood.hub.Book needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    if !exists("$dir/accounts.json") { return aol_blood.hub.Book {} }
+    std.json.decode_bytes<aol_blood.hub.Book>(std.sys.Fs.read("$dir/accounts.json")?)?
+}
+
+/// What a request did: the answer, plus the accounts when they changed.
+struct Outcome {
+    answer: http.Response,
+    save: str = "",
+}
+
+fn run(mut h: aol_blood.hub.Hub, what: str, ask: aol_blood.wire.Ask, fresh: str, banned: Vec<str>, now: u64) -> Outcome fails { aol_blood.hub.Refused } {
+    if what == "register" {
+        aol_blood.hub.register(mut h, ask.name, fresh)?
+        return Outcome { answer: http.Response.json(200, aol_blood.wire.Done { name: ask.name.trim(), key: fresh.clone() }), save: std.json.encode(h.book) }
+    }
+    let who: str = aol_blood.hub.who_is(h, ask.key)?
+    if banned.contains(who) {
+        aol_blood.hub.sign_off(mut h, who)
+        return Outcome { answer: err(403, "This screen name has been locked by the person who runs the relay.") }
+    }
+    if what == "signon" {
+        aol_blood.hub.sign_on(mut h, who, fresh, now)?
+        let name: str = if aol_blood.hub.find(h.book, who) is .Some(i) { h.book.accounts[i].name.clone() } else { "" }
+        return Outcome { answer: http.Response.json(200, aol_blood.wire.Done { name: name, session: fresh.clone() }) }
+    }
+    if what == "poll" { return Outcome { answer: http.Response.json(200, aol_blood.hub.poll(mut h, who, ask.session, ask.ack, now)?) } }
+    if what == "send" {
+        aol_blood.hub.send(mut h, who, ask.session, ask.name, ask.text, now)?
+        return Outcome { answer: http.Response.json(200, aol_blood.wire.Done {}) }
+    }
+    if what == "buddy" {
+        let note: str = aol_blood.hub.buddy(mut h, who, ask.op, ask.name, now)?
+        return Outcome { answer: http.Response.json(200, aol_blood.wire.Done { note: note }), save: std.json.encode(h.book) }
+    }
+    if what == "report" {
+        aol_blood.hub.report(mut h, who, ask.name, now)?
+        return Outcome { answer: http.Response.json(200, aol_blood.wire.Done { name: who }) }
+    }
+    if what == "signoff" {
+        aol_blood.hub.sign_off(mut h, who)
+        return Outcome { answer: http.Response.json(200, aol_blood.wire.Done {}) }
+    }
+    aol_blood.hub.forget(mut h, who)
+    Outcome { answer: http.Response.json(200, aol_blood.wire.Done {}), save: std.json.encode(h.book) }
+}
+
+fn banned_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list("$dir/banned") catch { _ => return out }
+    for e in entries { out.push(e.name.clone()) }
+    out
+}
+
+layer App.Relay(move dir: str, move hub: std.sync.Shared<std.sync.Mutex<aol_blood.hub.Hub>>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Post, "/v1/register", 1)?
+        b.add(.Post, "/v1/signon", 2)?
+        b.add(.Post, "/v1/poll", 3)?
+        b.add(.Post, "/v1/send", 4)?
+        b.add(.Post, "/v1/buddy", 5)?
+        b.add(.Post, "/v1/report", 6)?
+        b.add(.Post, "/v1/signoff", 7)?
+        b.add(.Post, "/v1/forget", 8)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        let route: u32 = req.route_id()
+        if route == 0 { return reply(http.Response.text(200, "This is an AOL in Blood relay. Add its address under People, then Real People.\n")) }
+        let ask = std.json.decode_bytes<aol_blood.wire.Ask>(req.body_bytes()) catch { _ => return err(400, "That request makes no sense.") }
+        let what: str = match route { 1 => "register", 2 => "signon", 3 => "poll", 4 => "send", 5 => "buddy", 6 => "report", 7 => "signoff", _ => "forget" }
+
+        let invite: str = "$dir/invites/${aol_blood.hub.hash(aol_blood.hub.clean_invite(ask.invite))}"
+        if what == "register" && !exists(invite) { return err(400, "That invite code is not valid, or was already used.") }
+        let fresh: str = if what == "register" || what == "signon" { secret(32) } else { "-" }
+        if fresh.is_empty() { return err(500, "The relay could not make a key.") }
+        let banned: Vec<str> = banned_names(dir)
+        let now: u64 = std.sys.Clock.now() / 1_000_000
+
+        let result = std.sync.Shared.with_mutex(hub, |mut h| -> Outcome {
+            run(mut h, what, ask, fresh, banned, now) catch { r => Outcome { answer: refused(r) } }
+        })
+        if !result.save.is_empty() {
+            std.sys.Fs.write_atomic("$dir/accounts.json", std.bytes.of_str(result.save)) catch { _ => return err(500, "The relay could not save that.") }
+        }
+        if what == "register" && !result.save.is_empty() {
+            std.sys.Fs.remove(invite) catch { _ => return err(500, "The relay could not use up that invite.") }
+        }
+        if what == "report" && result.answer.status == 200 {
+            let who: str = std.sync.Shared.with_mutex(hub, |mut h| -> str { aol_blood.hub.who_is(h, ask.key) ?? "" })
+            let text: str = std.json.encode(Report { from: who, about: ask.name.clone(), text: ask.text.clone() })
+            std.sys.Fs.write_atomic("$dir/reports/$now-${secret(4)}.json", std.bytes.of_str(text)) catch { _ => return err(500, "The relay could not save that report.") }
+        }
+        reply(result.answer)
+    }
+}
+
+fn invite(dir: str, count: u64) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    for _ in 0..count {
+        let raw: str = secret(10)
+        if raw.is_empty() {
+            std.sys.Stdio.eprintln("Could not make a random code.")
+            return
+        }
+        std.sys.Fs.write_atomic("$dir/invites/${aol_blood.hub.hash(raw)}", std.bytes.of_str(""))?
+        std.sys.Stdio.write_out("${raw[..5]}-${raw[5..10]}-${raw[10..15]}-${raw[15..]}\n")?
+    }
+}
+
+fn reports(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list("$dir/reports")?
+    if entries.is_empty() { std.sys.Stdio.write_out("No reports.\n")? }
+    for e in entries {
+        let bytes = std.sys.Fs.read("$dir/reports/${e.name}")?
+        let r = std.json.decode_bytes<Report>(bytes) catch { std.json.Bad { .. } => continue }
+        std.sys.Stdio.write_out("--- ${e.name}\n${r.from} reported ${r.about}\n${plain(r.text)}\n\n")?
+    }
+}
+
+/// Drops control characters, so a report cannot play tricks on the terminal.
+pub fn plain(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c >= 32 && c != 127 || c == 10 { out.push_byte(c) }
+    }
+    out
+}
+
+fn private_dir(path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+    let cmd = std.sys.command("chmod")
+    cmd.args = ["700", path.clone()]
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    let dir: str = std.sys.Env.var("RELAY_DATA") ?? "relay-data"
+    private_dir(dir)?
+    for part in ["invites", "reports", "banned"] { std.sys.Fs.make_dir_all("$dir/$part")? }
+    let args = std.os.args()
+    if !args.is_empty() {
+        let name: str = if args.len() > 1 { aol_blood.hub.fold(args[1]) } else { "" }
+        if args[0] == "invite" {
+            invite(dir, std.num.parse_u64(name) ?? 1)?
+        } else if args[0] == "reports" {
+            reports(dir)?
+        } else if (args[0] == "ban" || args[0] == "unban") && aol_blood.online.valid_screen_name(name) {
+            let path: str = "$dir/banned/$name"
+            if args[0] == "ban" { std.sys.Fs.write_atomic(path, std.bytes.of_str(""))? } else if exists(path) { std.sys.Fs.remove(path)? }
+            std.sys.Stdio.write_out("${args[0]}: $name\n")?
+        } else {
+            std.sys.Stdio.eprintln("Usage: aol_relay [invite [count] | reports | ban NAME | unban NAME]")
+        }
+        return
+    }
+    // Starting empty over a damaged file would erase everyone's account.
+    let book = load(dir) catch {
+        _ => {
+            std.sys.Stdio.eprintln("Could not read $dir/accounts.json, so the relay did not start.")
+            return
+        },
+    }
+    let port: u64 = std.num.parse_u64(std.sys.Env.var("RELAY_PORT") ?? "1999") ?? 1999
+    let open: bool = (std.sys.Env.var("RELAY_OPEN") ?? "") == "1"
+    let hub: std.sync.Shared<std.sync.Mutex<aol_blood.hub.Hub>> = std.sync.Shared.new_mutex(aol_blood.hub.Hub { book: book })
+    provide { std.sys.Host, App.Relay(dir, move hub) } {
+        let listener = http.listen_on(if open { 0 } else { http.LOOPBACK }, port.to_u16())?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { signals.close() ?? () }
+        std.sys.Stdio.eprintln("AOL relay is ready on port $port (${if open { "all networks" } else { "this computer only" }}). Make an invite with: ./aol_relay invite")
+        let options = http.ServeOptions { config: http.Config { max_body: 16_384, idle_ms: 20_000, write_ms: 10_000 } }
+        http.serve_on_signals(listener, signals, options, |_ms: u64| -> http.TickAction { .Continue })?
+    }
+}
