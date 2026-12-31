@@ -163,6 +163,10 @@ textarea { resize: none; display: block; }
 .bots-setup .wrap { flex-wrap: wrap; }
 .bots-setup .err { color: #b00000; }
 .bots-setup input { width: 100%; }
+.people-list .row { padding: 2px 0 2px 8px; }
+.people-list b { display: block; padding-top: 4px; }
+.people-list .away { color: #707070; }
+.people-list button { min-height: 20px; padding: 2px 7px; }
 .fmt { display: flex; gap: 1px; padding: 3px 0; }
 .fmt button { width: 22px; padding: 0; }
 .people { list-style: none; margin: 0; padding: 3px; }

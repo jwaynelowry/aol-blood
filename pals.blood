@@ -1,0 +1,465 @@
+namespace aol_blood.ui
+
+// Real people, reached through a relay both of you joined. Scripted buddies
+// never use any of this.
+//
+// The page talks to the relay itself. It checks in every couple of seconds and
+// confirms what it has shown, so the relay can forget it.
+
+/// Everything about the relay. It is forgotten when you sign off.
+pub struct Relay {
+    pub login: aol_blood.wire.Login = aol_blood.wire.Login {},
+    /// "" before joining, then on, lost or stopped.
+    pub state: str = "",
+    pub session: str = "",
+    pub ack: u64 = 0,
+    /// When to check in next, and when the last check-in went out (0 when answered).
+    pub next: i64 = 0,
+    pub asked: i64 = 0,
+    pub news: aol_blood.wire.News = aol_blood.wire.News {},
+    pub greeted: bool = false,
+    pub error: str = "",
+    pub note: str = "",
+    pub show_key: bool = false,
+    /// The account being joined, until the relay agrees.
+    pub trying: aol_blood.wire.Login = aol_blood.wire.Login {},
+}
+
+/// How long to wait for an answer before trying again.
+const GIVE_UP_MS: i64 = 15_000
+
+fn relay_fold(name: str) -> str { aol_blood.online.fold_name(name) }
+fn talk_id(name: str) -> str { "talk-${relay_fold(name)}" }
+
+/// The pal with this name, as the relay spells it.
+pub fn find_pal(a: App, name: str) -> Option<aol_blood.wire.Pal> {
+    for p in a.relay.news.pals { if relay_fold(p.name) == relay_fold(name) { return .Some(p.clone()) } }
+    .None
+}
+
+fn relay_call(mut a: App, login: aol_blood.wire.Login, path: str, ask: aol_blood.wire.Ask, tag: str) {
+    a.cmds.push(Cmd { op: "fetch", a: "POST", b: "${login.url}/v1/$path", c: std.json.encode(ask), d: tag.clone() })
+}
+
+fn relay_ask(a: App) -> aol_blood.wire.Ask {
+    aol_blood.wire.Ask { key: a.relay.login.key.clone(), session: a.relay.session.clone(), ack: a.relay.ack }
+}
+
+pub fn pals_window(mut a: App) {
+    let _ = open(mut a, Win { id: "pals", pane: .Pals, title: "Real People", icon: "people", w: 380.0, h: 430.0, anchor: .Middle })
+    if a.relay.login.key.is_empty() && field(a, "pals-name").is_empty() {
+        let me: str = a.state.screen_name.clone()
+        a.fields.insert("pals-name", me)
+    }
+}
+
+/// Signs on to the saved relay, if there is one.
+fn relay_start(mut a: App) {
+    a.relay = Relay {}
+    send(mut a, "GET", "relay", "", "relay-login")
+}
+
+fn relay_sign_on(mut a: App) {
+    let login = a.relay.login.clone()
+    a.relay.session = ""
+    a.relay.asked = a.now
+    a.relay.next = 0
+    relay_call(mut a, login, "signon", aol_blood.wire.Ask { key: login.key.clone() }, "relay-signon")
+}
+
+fn relay_stop(mut a: App) {
+    if !a.relay.session.is_empty() {
+        let login = a.relay.login.clone()
+        let ask = relay_ask(a)
+        relay_call(mut a, login, "signoff", ask, "relay-quiet")
+    }
+    a.relay = Relay {}
+}
+
+fn relay_lost(mut a: App) {
+    a.relay.state = "lost"
+    a.relay.next = a.now + 10_000
+    for p in mut a.relay.news.pals { p.online = false }
+}
+
+/// Runs on every tick.
+fn relay_tick(mut a: App) {
+    if a.relay.login.key.is_empty() || a.relay.state == "stopped" { return }
+    if a.relay.asked > 0 {
+        if a.now - a.relay.asked < GIVE_UP_MS { return }
+        a.relay.asked = 0
+        relay_lost(mut a)
+    }
+    if a.relay.next == 0 || a.now < a.relay.next { return }
+    if a.relay.session.is_empty() {
+        relay_sign_on(mut a)
+        return
+    }
+    let login = a.relay.login.clone()
+    let ask = relay_ask(a)
+    a.relay.asked = a.now
+    a.relay.next = 0
+    relay_call(mut a, login, "poll", ask, "relay-poll:${a.relay.session}")
+}
+
+/// Milliseconds until `relay_tick` has something to do.
+fn relay_wait(a: App) -> i64 {
+    if a.relay.login.key.is_empty() || a.relay.state == "stopped" { return 60_000 }
+    if a.relay.asked > 0 { return a.relay.asked + GIVE_UP_MS - a.now }
+    if a.relay.next > 0 { a.relay.next - a.now } else { 60_000 }
+}
+
+fn relay_poll_soon(mut a: App) { if a.relay.asked == 0 && !a.relay.session.is_empty() { a.relay.next = a.now } }
+
+fn join(mut a: App, with_key: bool) {
+    a.relay.error = ""
+    a.relay.note = ""
+    let .Some(url) = aol_blood.wire.relay_url(field(a, "pals-url")) else {
+        a.relay.error = "Enter the relay's https address. Plain http only works for this computer or a private network."
+        return
+    }
+    if with_key {
+        let key: str = field(a, "pals-key").trim()
+        if key.is_empty() {
+            a.relay.error = "Paste your account key first."
+            return
+        }
+        a.relay.trying = aol_blood.wire.Login { url: url, key: key }
+        let login = a.relay.trying.clone()
+        relay_call(mut a, login, "signon", aol_blood.wire.Ask { key: login.key.clone() }, "relay-key")
+        return
+    }
+    a.relay.trying = aol_blood.wire.Login { url: url }
+    let login = a.relay.trying.clone()
+    relay_call(mut a, login, "register", aol_blood.wire.Ask { name: field(a, "pals-name").trim(), invite: field(a, "pals-invite").trim() }, "relay-join")
+}
+
+/// Keeps a new account and signs on with it.
+fn keep_login(mut a: App, name: str, key: str) {
+    a.relay.trying.name = name.clone()
+    a.relay.trying.key = key.clone()
+    a.relay.login = a.relay.trying.clone()
+    a.relay.trying = aol_blood.wire.Login {}
+    let body: str = std.json.encode(a.relay.login)
+    send(mut a, "POST", "relay", body, "relay-saved")
+    set_field(mut a, "pals-invite", "")
+    set_field(mut a, "pals-key", "")
+    relay_sign_on(mut a)
+}
+
+fn leave_relay(mut a: App) {
+    relay_stop(mut a)
+    let body: str = std.json.encode(aol_blood.wire.Login {})
+    send(mut a, "POST", "relay", body, "relay-saved")
+}
+
+fn talk_window(mut a: App, name: str, incoming: bool) {
+    let hello = Said { who: "OnlineHost", text: "*** $name is a real person. ***", class: "host" }
+    let id: str = talk_id(name)
+    let _ = open(mut a, Win { id: id.clone(), pane: .Talk, title: "Instant Message: $name", icon: "im", w: 340.0, h: 280.0, arg: name.clone(), log: [hello] })
+    if !incoming { focus(mut a, "$id-box") }
+}
+
+fn talk_send(mut a: App, name: str) {
+    let id: str = talk_id(name)
+    if a.relay.state != "on" {
+        post(mut a, id, "America Online", "You are not connected to the relay, so that was not sent.", "host")
+        return
+    }
+    if field(a, "$id-box").trim().len() > aol_blood.wire.MAX_TEXT {
+        post(mut a, id, "America Online", "That message is too long. Please send it in parts.", "host")
+        return
+    }
+    let text: str = take_text(mut a, "$id-box")
+    if text.is_empty() { return }
+    let me: str = a.relay.login.name.clone()
+    post(mut a, id, me, text, "me")
+    effect(mut a, "send")
+    let login = a.relay.login.clone()
+    let ask = relay_ask(a)
+    ask.name = name.clone()
+    ask.text = text
+    relay_call(mut a, login, "send", ask, "relay-send:$id")
+}
+
+fn pal_change(mut a: App, op: str, name: str) {
+    a.relay.error = ""
+    a.relay.note = ""
+    if name.trim().is_empty() { return }
+    let login = a.relay.login.clone()
+    let ask = relay_ask(a)
+    ask.op = op.clone()
+    ask.name = name.trim()
+    relay_call(mut a, login, "buddy", ask, "relay-buddy:$op")
+    if op == "block" { drop_win(mut a, talk_id(name)) }
+}
+
+/// The last ten lines of a conversation, for a report.
+pub fn excerpt(a: App, name: str) -> str {
+    let .Some(i) = find_win(a, talk_id(name)) else { return "" }
+    let log = a.wins[i].log.clone()
+    let from: u64 = if log.len() > 10 { log.len() - 10 } else { 0 }
+    let out: str = ""
+    for k in from..log.len() { if log[k].class != "host" { out.push("${log[k].who}: ${log[k].text}\n") } }
+    out
+}
+
+fn send_report(mut a: App, name: str) {
+    let login = a.relay.login.clone()
+    let ask = relay_ask(a)
+    ask.name = name.clone()
+    ask.text = excerpt(a, name)
+    relay_call(mut a, login, "report", ask, "relay-report")
+}
+
+/// Actions from the Real People window and from conversations. Returns false for anything else.
+fn pal_act(mut a: App, verb: str, arg: str) -> bool {
+    match verb {
+        "talk" => talk_window(mut a, arg, false),
+        "talk-send" => talk_send(mut a, arg),
+        "pals-join" => join(mut a, false),
+        "pals-signon" => join(mut a, true),
+        "pals-add" => {
+            let who: str = field(a, "pals-add")
+            set_field(mut a, "pals-add", "")
+            pal_change(mut a, "add", who)
+        }
+        "pal-accept" => pal_change(mut a, "accept", arg),
+        "pal-decline" => pal_change(mut a, "decline", arg),
+        "pal-remove" => pal_change(mut a, "remove", arg),
+        "pal-block" => pal_change(mut a, "block", arg),
+        "pal-unblock" => pal_change(mut a, "unblock", arg),
+        "pal-report" => ask_about(mut a, "Report $arg", "Report $arg to whoever runs this relay? The last 10 messages here go with it.", ["Report", "Cancel"], .Report, arg),
+        "pals-retry" => {
+            a.relay.state = ""
+            relay_sign_on(mut a)
+        }
+        "pals-key" => { a.relay.show_key = !a.relay.show_key }
+        "pals-leave" => ask_about(mut a, "Leave Relay", "Forget this relay on this computer? Save your account key first, or you cannot get ${a.relay.login.name} back.", ["Leave", "Cancel"], .Leave, ""),
+        "pals-delete" => ask_about(mut a, "Delete Account", "Delete ${a.relay.login.name} from this relay for good? Nobody can use the name again, including you.", ["Delete", "Cancel"], .Delete, ""),
+        _ => return false,
+    }
+    true
+}
+
+fn ask_about(mut a: App, title: str, text: str, move buttons: Vec<str>, ask: Ask, arg: str) {
+    dialog(mut a, title, text, buttons, "alert", ask)
+    let last: u64 = a.wins.len() - 1
+    a.wins[last].arg = arg.clone()
+}
+
+/// The answer to one of the questions above.
+fn pal_answer(mut a: App, ask: Ask, arg: str) {
+    if ask == .Report { send_report(mut a, arg) }
+    if ask == .Leave { leave_relay(mut a) }
+    if ask == .Delete {
+        let login = a.relay.login.clone()
+        let q = relay_ask(a)
+        relay_call(mut a, login, "forget", q, "relay-forgot")
+    }
+}
+
+fn take_news(mut a: App, news: aol_blood.wire.News) {
+    // Door sounds for friends who came or went, but not for the first look.
+    if a.relay.greeted {
+        for p in news.pals {
+            let was: bool = if find_pal(a, p.name) is .Some(old) { old.online } else { false }
+            if p.online == was { continue }
+            effect(mut a, if p.online { "door-open" } else { "door-close" })
+            a.fresh = if p.online { "pal:${p.name}" } else { "" }
+        }
+    }
+    a.relay.greeted = true
+    if news.requests.len() > a.relay.news.requests.len() { effect(mut a, "im") }
+    a.relay.news = news.clone()
+    for m in news.messages {
+        // A late or repeated answer must not show a message twice.
+        if m.id <= a.relay.ack { continue }
+        a.relay.ack = m.id
+        if find_win(a, talk_id(m.from)) is .None { talk_window(mut a, m.from, true) }
+        post(mut a, talk_id(m.from), m.from, m.text, "them")
+        effect(mut a, "im")
+    }
+}
+
+/// Handles an answer that has to do with the relay. Returns false for anything else.
+fn relay_answered(mut a: App, e: Event, tag: str, arg: str) -> bool {
+    if !tag.starts_with("relay-") { return false }
+    let ok: bool = e.status == 200
+    let done = if ok { std.json.decode<aol_blood.wire.Done>(e.value) ?? aol_blood.wire.Done {} } else { aol_blood.wire.Done {} }
+    let why: str = if e.status == 0 { "Could not reach the relay. Check the address and your connection." } else if ok { "" } else { error_text(e) }
+    if !a.online || tag == "relay-quiet" { return true }
+    if tag == "relay-login" {
+        let login = std.json.decode<aol_blood.wire.Login>(e.value) ?? aol_blood.wire.Login {}
+        if !ok { a.relay.error = why }
+        if ok && !login.key.is_empty() && a.relay.login.key.is_empty() {
+            a.relay.login = login
+            relay_sign_on(mut a)
+        }
+        return true
+    }
+    if tag == "relay-saved" {
+        if !ok { a.relay.error = "This computer could not save your account. Copy your account key now." }
+        return true
+    }
+    if tag == "relay-join" || tag == "relay-key" {
+        // Ignore an answer to a form that was already replaced.
+        if a.relay.trying.url.is_empty() { return true }
+        let key: str = if tag == "relay-join" { done.key.clone() } else { a.relay.trying.key.clone() }
+        if !ok || key.is_empty() || done.name.is_empty() {
+            a.relay.error = if why.is_empty() { "That address answered, but it is not an AOL in Blood relay." } else { why }
+            return true
+        }
+        keep_login(mut a, done.name, key)
+        return true
+    }
+    if a.relay.login.key.is_empty() { return true }
+    if tag == "relay-signon" {
+        a.relay.asked = 0
+        if ok && !done.session.is_empty() {
+            a.relay.session = done.session
+            a.relay.state = "on"
+            a.relay.error = ""
+            a.relay.ack = 0
+            a.relay.next = a.now
+        } else {
+            relay_refused(mut a, e.status, why)
+        }
+        return true
+    }
+    if tag == "relay-poll" {
+        if arg != a.relay.session { return true }
+        a.relay.asked = 0
+        if !ok {
+            relay_refused(mut a, e.status, why)
+            return true
+        }
+        a.relay.state = "on"
+        a.relay.error = ""
+        a.relay.next = a.now + aol_blood.wire.POLL_MS
+        let news = std.json.decode<aol_blood.wire.News>(e.value) catch { std.json.Bad { .. } => return true }
+        take_news(mut a, news)
+        return true
+    }
+    if tag == "relay-send" {
+        if !ok { post(mut a, arg, "America Online", "Not sent. $why", "host") }
+        return true
+    }
+    if tag == "relay-buddy" {
+        if ok { a.relay.note = done.note } else { a.relay.error = why }
+        relay_poll_soon(mut a)
+        return true
+    }
+    if tag == "relay-report" {
+        if ok { note(mut a, "Report Sent", "Thank you. Your report went to whoever runs this relay.\nYou can also block them.", "info") } else { complain(mut a, "America Online", why) }
+        return true
+    }
+    if tag == "relay-forgot" {
+        if ok {
+            a.relay.session = ""
+            leave_relay(mut a)
+        } else {
+            a.relay.error = why
+        }
+    }
+    true
+}
+
+fn relay_refused(mut a: App, status: u64, why: str) {
+    a.relay.error = why.clone()
+    if status == 410 {
+        a.relay.session = ""
+        a.relay.next = a.now
+        return
+    }
+    if status == 401 || status == 403 || status == 409 {
+        a.relay.state = "stopped"
+        a.relay.session = ""
+        for p in mut a.relay.news.pals { p.online = false }
+        if status == 409 { note(mut a, "America Online", "You signed on to the relay at another location, so it signed off here.", "alert") }
+        return
+    }
+    if status == 429 && a.relay.state == "on" {
+        a.relay.next = a.now + 5000
+        return
+    }
+    relay_lost(mut a)
+}
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
+/// The Real People group of the Buddy List.
+fn pals_group(a: App) -> str {
+    if a.relay.login.key.is_empty() { return "" }
+    let on: u64 = 0
+    let rows: str = ""
+    for p in a.relay.news.pals {
+        if !p.online { continue }
+        on += 1
+        let key: str = "pal:${p.name}"
+        rows.push("<button type='button' id='pal-${esc(relay_fold(p.name))}' class='${flag(a.buddy == key, "sel")} ${flag(a.fresh == key, "just")}' data-do='buddy:${esc(key)}' data-double='talk:${esc(p.name)}'>${esc(p.name)}</button>")
+    }
+    let state: str = if a.relay.state == "on" { "$on/${a.relay.news.pals.len()}" } else { "offline" }
+    "<h3>Real People ($state)</h3>$rows"
+}
+
+fn person(name: str, class: str, actions: str) -> str {
+    "<div class='row'><span class='grow $class'>${esc(name)}</span>$actions</div>"
+}
+
+fn pals_page(a: App) -> str {
+    let out: str = "<div class='pad col grow bots-setup'>"
+    let trouble: str = if a.relay.error.is_empty() { "" } else { "<div class='err' role='alert'>${esc(a.relay.error)}</div>" }
+    if a.relay.login.key.is_empty() {
+        out.push("<b>Message real friends</b><p>You and your friends join the same relay, a small server one of you runs. You need its address and an invite code.</p>")
+        out.push("<label>Relay address:${input(a, "pals-url", "Relay address", "placeholder='https://'")}</label>")
+        out.push("<label>Invite code:${input(a, "pals-invite", "Invite code", "")}</label>")
+        out.push("<label>Screen name:${input(a, "pals-name", "Screen name on the relay", "maxlength='16'")}</label>")
+        out.push(trouble)
+        out.push("<div class='row'>${button("pals-join", "Join", "style='font-weight:bold'")}</div>")
+        out.push("<hr><label>Already joined? Enter the relay address above and your account key here:<input id='pals-key' data-field type='password' aria-label='Account key' value='' autocomplete='off'></label>")
+        out.push("<div class='row'>${button("pals-signon", "Use My Key", "")}</div>")
+        out.push("<small>Messages are not end-to-end encrypted. Whoever runs the relay could read them, so join one you trust, and never send passwords.</small></div>")
+        return out
+    }
+    let state: str = match a.relay.state { "on" => "Connected to", "lost" => "Trying to reconnect to", "stopped" => "Signed off from", _ => "Connecting to" }
+    out.push("<div><b>${esc(a.relay.login.name)}</b><br>$state ${esc(aol_blood.bots.url_host(a.relay.login.url))}</div>")
+    out.push(trouble)
+    if a.relay.state == "stopped" { out.push("<div class='row'>${button("pals-retry", "Sign On Again", "")}</div>") }
+    out.push("<div class='row'>${input(a, "pals-add", "Screen name to add", "class='grow' maxlength='16' placeholder='Screen name'")}${button("pals-add", "Add Buddy", "")}</div>")
+    if !a.relay.note.is_empty() { out.push("<div role='status'>${esc(a.relay.note)}</div>") }
+    out.push("<div class='well grow people-list'>")
+    if !a.relay.news.requests.is_empty() {
+        out.push("<b>Wants to be your buddy</b>")
+        for n in a.relay.news.requests { out.push(person(n, "", "${button("pal-accept:$n", "Accept", "")}${button("pal-decline:$n", "Decline", "")}${button("pal-block:$n", "Block", "")}")) }
+    }
+    out.push("<b>Your buddies</b>")
+    if a.relay.news.pals.is_empty() { out.push("<p>Nobody yet. Add a friend by screen name.</p>") }
+    for p in a.relay.news.pals {
+        let talk: str = if p.online { button("talk:${p.name}", "Message", "") } else { "" }
+        out.push(person(if p.online { p.name } else { "${p.name} (offline)" }, flag(!p.online, "away"), "$talk${button("pal-remove:${p.name}", "Remove", "")}${button("pal-block:${p.name}", "Block", "")}"))
+    }
+    if !a.relay.news.blocked.is_empty() {
+        out.push("<b>Blocked</b>")
+        for n in a.relay.news.blocked { out.push(person(n, "", button("pal-unblock:$n", "Unblock", ""))) }
+    }
+    out.push("</div>")
+    if a.relay.show_key {
+        out.push("<label>Account key. Anyone who has it can sign on as you:<input id='pals-shown' readonly value='${esc(a.relay.login.key)}'></label>")
+    }
+    out.push("<div class='row'>${button("pals-key", if a.relay.show_key { "Hide Key" } else { "Show Account Key" }, "")}${button("pals-leave", "Leave", "style='margin-left:auto'")}${button("pals-delete", "Delete Account", "")}</div></div>")
+    out
+}
+
+fn talk_page(a: App, w: Win) -> str {
+    let box_id: str = "${w.id}-box"
+    let who: str = w.arg.clone()
+    let on: bool = if find_pal(a, who) is .Some(p) { p.online } else { false }
+    let out: str = "<div class='pad col grow'>${log(w)}"
+    if !on { out.push("<div class='wait' role='status'>${esc(who)} is not signed on.</div>") }
+    out.push("<textarea id='$box_id' data-field rows='3' maxlength='1000' style='width:100%' aria-label='Message to ${esc(who)}'>${esc(field(a, box_id))}</textarea>")
+    out.push("<div class='row'>${button("talk-send:$who", "Send", "style='font-weight:bold'")}${button("pal-report:$who", "Report...", "style='margin-left:auto'")}${button("pal-block:$who", "Block", "")}${button("close:${w.id}", "Close", "")}</div></div>")
+    out
+}

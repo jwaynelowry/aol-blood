@@ -20,7 +20,7 @@ It dials the number you enter, so the touch tones are the right ones. The connec
 
 ## How it works
 
-One Blood codebase builds two programs:
+One Blood codebase builds the app from two parts, plus an optional relay for messaging real people:
 
 - **In the browser:** the windows, menus, dialing, mail, messages and chat compile to WebAssembly. Blood holds all the state and draws every screen.
 - **On your computer:** a small native server keeps the mailbox, synthesizes the sound and passes messages to AI buddies.
@@ -34,6 +34,7 @@ Browsers do not let WebAssembly touch the page directly, so `web/loader.js` pass
 - Mailbox that saves to disk. Buddies write back and strangers bounce.
 - A Contributors group in the Buddy List: get a change merged and your screen name is in it
 - Buddy List with door sounds, Instant Messages and profiles
+- Instant Messages with real friends, through a [relay](RELAY.md) you or a friend runs
 - CyberPal98, an optional AI buddy that runs on your own computer
 - Town Square chat room, ten channels, and keywords (Ctrl+K)
 - Weather, stock quotes, a download manager and a proper 1998 home page
@@ -97,14 +98,19 @@ Run the tests with `blood test` (they need Python 3 for a mock chat server). One
 | `online.blood` | Mail, buddies, chat, channels, keywords |
 | `bots.blood` | Bot names, chat URLs, and reply cleanup |
 | `main.blood` | HTTP server, saved state, and bot proxy |
+| `pals.blood` | Real People: joining a relay, requests and conversations |
+| `wire.blood` | The messages the page and a relay exchange |
+| `hub.blood` | The relay's rules: buddies, blocks, delivery and limits |
+| `relay.blood` | The relay server and its admin commands |
 | `setup-buddy.sh` | Downloads the pinned local buddy runtime and weights |
 | `aol_tests.blood` | Tests |
 | `bots_tests.blood` | Tests for the AI buddies |
 | `contributors_tests.blood` | Checks the Contributors list |
 | `ui_tests.blood` | Tests for the interface |
+| `hub_tests.blood`, `pals_tests.blood` | Tests for the relay and for Real People |
 | `web/` | Page shell, styles, the JavaScript loader and voice clips |
 
-Everything runs on your computer. Built-in buddies are scripted. CyberPal98 is a local 1998 chat program, and any bots you add answer through an API you choose. The password box is only for show, and the server listens on localhost only. Bot keys stay in `bots.json` beside the mailbox.
+Everything runs on your computer unless you join a relay. Built-in buddies are scripted. CyberPal98 is a local 1998 chat program, and any bots you add answer through an API you choose. The password box is only for show, and the server listens on localhost only. Bot keys stay in `bots.json` beside the mailbox.
 
 The icons were drawn for this project. The four voice lines were generated with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), not taken from AOL.
 

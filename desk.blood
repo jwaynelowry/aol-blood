@@ -62,10 +62,10 @@ pub struct Setup {
 }
 
 @derive(Copy, std.Eq)
-pub enum Pane { SignOn, Dial, Welcome, Channels, Channel, Mail, Read, Write, Buddies, Im, Chat, Weather, Quotes, Download, Web, Home, Modem, Help, Bots, Dialog }
+pub enum Pane { SignOn, Dial, Welcome, Channels, Channel, Mail, Read, Write, Buddies, Im, Chat, Weather, Quotes, Download, Web, Home, Modem, Help, Bots, Pals, Talk, Dialog }
 
 @derive(Copy, std.Eq)
-pub enum Ask { Nothing, Setup, Access, SignOff, Exit, Keyword, NewIm, Idle }
+pub enum Ask { Nothing, Setup, Access, SignOff, Exit, Keyword, NewIm, Idle, Report, Leave, Delete }
 
 @derive(Copy, std.Eq)
 pub enum Anchor { Free, Middle, Right }
@@ -166,6 +166,7 @@ pub struct App {
     pub bot_who: str = "",
     pub bot_error: str = "",
     pub bot_edit: str = "",
+    pub relay: Relay = Relay {},
     pub busy: bool = false,
     /// When the modem sound started, or 0 while it loads.
     pub dial_at: i64 = 0,
@@ -416,7 +417,7 @@ fn dialog(mut a: App, title: str, text: str, move buttons: Vec<str>, icon: str, 
     let id: str = "dlg${a.serial}"
     if ask == .Keyword { a.fields.insert("ask-keyword", "") }
     if ask == .NewIm { a.fields.insert("ask-im", "") }
-    let height: f64 = if ask == .Setup { 170.0 } else { 146.0 }
+    let height: f64 = if ask == .Setup || ask == .Leave || ask == .Delete { 170.0 } else { 146.0 }
     let _ = open(mut a, Win { id: id.clone(), pane: .Dialog, title: title.clone(), icon: icon.clone(), w: 330.0, h: height, anchor: .Middle, fixed: true, modal: true, text: text.clone(), ask: ask, buttons: buttons })
     let first: str = match ask {
         .Setup => "ask-number",
@@ -489,12 +490,14 @@ fn signed_on(mut a: App) {
     welcome_window(mut a)
     say(mut a, "welcome")
     send(mut a, "GET", "bots", "", "bots")
+    relay_start(mut a)
     later(mut a, 26000, .Incoming { who: "SkaterDude82", text: "yo u there??" })
     later(mut a, 48000, .Presence { who: "Neo2Matrix", on: false })
     later(mut a, 75000, .Presence { who: "Neo2Matrix", on: true })
 }
 
 fn sign_off(mut a: App) {
+    relay_stop(mut a)
     a.online = false
     a.timers = []
     a.wins = []
@@ -532,7 +535,7 @@ fn channels_window(mut a: App) {
 }
 
 fn buddies_window(mut a: App) {
-    let tall: f64 = if a.bots.is_empty() { 330.0 } else { 370.0 }
+    let tall: f64 = 380.0
     let _ = open(mut a, Win { id: "buddies", pane: .Buddies, title: "Buddy List", icon: "buddy", w: 172.0, h: tall, x: -8.0, y: 8.0, anchor: .Right })
 }
 
@@ -626,6 +629,7 @@ fn go(mut a: App, kind: str, arg: str) {
         "im" => dialog(mut a, "Send Instant Message", "To (screen name):", ["OK", "Cancel"], "im", .NewIm),
         "buddies" => buddies_window(mut a),
         "bots" => bots_window(mut a),
+        "pals" => pals_window(mut a),
         "chat" => chat_window(mut a),
         "welcome" => welcome_window(mut a),
         "channels" => channels_window(mut a),
@@ -814,6 +818,7 @@ fn take_status(mut a: App, text: str) {
 fn answered(mut a: App, e: Event) {
     let (tag, arg) = cut(e.id)
     let ok: bool = e.status == 200
+    if relay_answered(mut a, e, tag, arg) { return }
     if tag == "start" {
         if ok { let _ = take_state(mut a, e.value, true) }
         if a.wins.is_empty() && a.shown { sign_on_window(mut a, "Sign On") }
@@ -909,6 +914,7 @@ fn answered(mut a: App, e: Event) {
 fn answer(mut a: App, id: str, button: str) {
     let .Some(i) = find_win(a, id) else { return }
     let ask: Ask = a.wins[i].ask
+    let about: str = a.wins[i].arg.clone()
     let number: str = field(a, "ask-number")
     let access: str = field(a, "ask-access")
     let word: str = field(a, "ask-keyword")
@@ -916,7 +922,7 @@ fn answer(mut a: App, id: str, button: str) {
     let waiting: bool = !field(a, "ask-waiting").is_empty()
     let speaker: bool = !field(a, "ask-speaker").is_empty()
     drop_win(mut a, id)
-    let yes: bool = button == "OK" || button == "Yes" || button == "Go" || button == "Select"
+    let yes: bool = button == "OK" || button == "Yes" || button == "Go" || button == "Select" || button == "Report" || button == "Leave" || button == "Delete"
     if ask == .Idle {
         if button == "No" { sign_off(mut a) }
         return
@@ -940,8 +946,13 @@ fn answer(mut a: App, id: str, button: str) {
             hide_app(mut a)
         }
         .Keyword => go_keyword(mut a, word),
+        .Report | .Leave | .Delete => pal_answer(mut a, ask, about),
         .NewIm => {
             if who.is_empty() { return }
+            if find_pal(a, who) is .Some(p) && p.online {
+                talk_window(mut a, p.name, false)
+                return
+            }
             if buddy_name(a, who) is .Some(name) && is_on(a, name) {
                 im_window(mut a, name, false)
             } else {
@@ -973,6 +984,7 @@ fn open_menu(mut a: App, name: str, e: Event) {
 /// Everything a click can do. Actions are written in the page as "verb:argument".
 fn act(mut a: App, line: str, e: Event) {
     let (verb, arg) = cut(line)
+    if pal_act(mut a, verb, arg) { return }
     match verb {
         "go" => {
             let (kind, rest) = cut(arg)
@@ -1056,7 +1068,10 @@ fn act(mut a: App, line: str, e: Event) {
         "buddy" => { a.buddy = arg }
         "buddy-im" | "buddy-profile" => {
             let who: str = a.buddy.clone()
-            if who.is_empty() || !is_on(a, who) {
+            let (kind, pal) = cut(who)
+            if kind == "pal" && find_pal(a, pal) is .Some(p) && p.online {
+                if verb == "buddy-im" { talk_window(mut a, p.name, false) } else { note(mut a, "Member Profile", "Screen Name: ${p.name}\nA real person on your relay.", "myaol") }
+            } else if who.is_empty() || !is_on(a, who) {
                 note(mut a, "Buddy List", "Select a buddy first.", "info")
             } else if verb == "buddy-im" {
                 im_window(mut a, who, false)
@@ -1258,7 +1273,13 @@ fn key(mut a: App, e: Event) {
         "chat-box" => "chat-send",
         "home-box" => "guestbook",
         "desk-aol" => "app-show",
-        _ => if e.id.starts_with("im-") && e.id.ends_with("-box") { "im-send:${e.id[3..e.id.len() - 4]}" } else { return },
+        "pals-add" => "pals-add",
+        "pals-url" | "pals-invite" | "pals-name" => "pals-join",
+        "pals-key" => "pals-signon",
+        _ => if e.id.starts_with("talk-") && e.id.ends_with("-box") {
+            let .Some(i) = find_win(a, e.id[..e.id.len() - 4].clone()) else { return }
+            "talk-send:${a.wins[i].arg}"
+        } else if e.id.starts_with("im-") && e.id.ends_with("-box") { "im-send:${e.id[3..e.id.len() - 4]}" } else { return },
     }
     a.prevent = true
     if !blocked(a, line) { act(mut a, line, e) }
@@ -1298,6 +1319,7 @@ fn elapse(mut a: App) {
     for t in a.timers { if t.at <= now { ready.push(t.due.clone()) } }
     a.timers.retain { t => t.at > now }
     for d in ready { run_due(mut a, d) }
+    relay_tick(mut a)
     if !a.bot_job.is_empty() { send(mut a, "GET", "bots/job/${a.bot_job}", "", "bot-job") }
     if find_win(a, "bots") is .Some(_) && !a.local_ready { send(mut a, "GET", "buddy", "", "buddy") }
     if find_win(a, "download") is .Some(i) && a.wins[i].at > 0 && a.now - a.wins[i].at >= DOWNLOAD_MS {
@@ -1327,6 +1349,7 @@ fn next_wake(a: App) -> i64 {
     if find_win(a, "bots") is .Some(_) && !a.local_ready && wait > 400 { wait = 400 }
     if find_win(a, "download") is .Some(i) && a.wins[i].at > 0 && wait > 120 { wait = 120 }
     for t in a.timers { if t.at - a.now < wait { wait = t.at - a.now } }
+    if a.online && relay_wait(a) < wait { wait = relay_wait(a) }
     if wait < 0 { 0 } else { wait }
 }
 

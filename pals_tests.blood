@@ -1,0 +1,76 @@
+namespace aol_blood.ui
+
+fn answer_with(mut a: App, tag: str, status: u64, value: str) -> Reply {
+    let e = Event { kind: "reply", id: tag.clone(), status: status, value: value.clone(), now: a.now, vw: 1280.0, vh: 860.0, mw: 1000.0, mh: 600.0 }
+    step(mut a, e)
+}
+
+/// Signed on to a relay as Ann, with Bob online.
+fn on_relay() -> App {
+    let a = new_app()
+    a.state = aol_blood.online.first_state()
+    a.now = 1_000_000
+    a.mw = 1000.0
+    a.mh = 600.0
+    signed_on(mut a)
+    let _ = answer_with(mut a, "relay-login", 200, std.json.encode(aol_blood.wire.Login { url: "http://127.0.0.1:1999", key: "k", name: "Ann" }))
+    let _ = answer_with(mut a, "relay-signon", 200, std.json.encode(aol_blood.wire.Done { name: "Ann", session: "s1" }))
+    let _ = answer_with(mut a, "relay-poll:s1", 200, news([]))
+    a
+}
+
+fn news(move messages: Vec<aol_blood.wire.Msg>) -> str {
+    std.json.encode(aol_blood.wire.News { messages: messages, pals: [aol_blood.wire.Pal { name: "Bob", online: true }] })
+}
+
+fn lines(a: App) -> u64 {
+    let n: u64 = 0
+    if find_win(a, "talk-bob") is .Some(i) { for l in a.wins[i].log { if l.class != "host" { n += 1 } } }
+    n
+}
+
+test "a message from the relay is shown once, however often it arrives" {
+    let a = on_relay()
+    let text: str = news([aol_blood.wire.Msg { id: 1, from: "Bob", text: "<b>hi</b>" }])
+    let r = answer_with(mut a, "relay-poll:s1", 200, text)
+    assert r.html.contains("&lt;b&gt;hi&lt;/b&gt;") && lines(a) == 1
+    let _ = answer_with(mut a, "relay-poll:s1", 200, text)
+    assert lines(a) == 1 && a.relay.ack == 1
+    // An answer to an older sign-on is ignored.
+    let _ = answer_with(mut a, "relay-poll:old", 200, news([aol_blood.wire.Msg { id: 2, from: "Bob", text: "late" }]))
+    assert lines(a) == 1
+}
+
+test "the page signs on again after a relay restart, but not after being replaced" {
+    let a = on_relay()
+    let r = answer_with(mut a, "relay-poll:s1", 410, "{\"error\":\"Please sign on again.\"}")
+    assert a.relay.session.is_empty() && r.wake <= 0
+    let _ = answer_with(mut a, "relay-signon", 200, std.json.encode(aol_blood.wire.Done { name: "Ann", session: "s2" }))
+    assert a.relay.state == "on"
+    let _ = answer_with(mut a, "relay-poll:s2", 409, "{\"error\":\"You signed on at another location.\"}")
+    assert a.relay.state == "stopped" && relay_wait(a) == 60_000
+}
+
+test "a message that was not sent says so" {
+    let a = on_relay()
+    talk_window(mut a, "Bob", false)
+    a.fields.insert("talk-bob-box", "hello")
+    talk_send(mut a, "Bob")
+    assert a.cmds[a.cmds.len() - 1].b == "http://127.0.0.1:1999/v1/send"
+    let r = answer_with(mut a, "relay-send:talk-bob", 400, "{\"error\":\"Bob is not currently signed on.\"}")
+    assert r.html.contains("Not sent. Bob is not currently signed on.")
+    let lost: App = on_relay()
+    talk_window(mut lost, "Bob", false)
+    lost.fields.insert("talk-bob-box", "hello")
+    relay_lost(mut lost)
+    talk_send(mut lost, "Bob")
+    assert field(lost, "talk-bob-box") == "hello"
+}
+
+test "a report carries the last ten lines and nothing else" {
+    let a = on_relay()
+    talk_window(mut a, "Bob", true)
+    for i in 0..14 { post(mut a, "talk-bob", "Bob", "line $i", "them") }
+    let text: str = excerpt(a, "Bob")
+    assert text.contains("line 13") && text.contains("line 4\n") && !text.contains("line 3\n") && !text.contains("real person")
+}

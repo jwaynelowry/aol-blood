@@ -88,6 +88,8 @@ fn buddy_dir(data_path: str) -> str { "${data_dir(data_path)}/buddy" }
 
 fn status_path(data_path: str) -> str { "${buddy_dir(data_path)}/status.json" }
 
+fn login_path(data_path: str) -> str { "${data_dir(data_path)}/relay.json" }
+
 fn restrict(path: str) needs { std.sys.Process } {
     let cmd = std.sys.command("chmod")
     cmd.args = ["600", path.clone()]
@@ -114,6 +116,15 @@ fn save_book(data_path: str, book: bots.BotBook) needs { std.sys.Fs, std.sys.Pro
     restrict_dir(dir)
     let path: str = bots_path(data_path)
     std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(book)))?
+    restrict(path)
+}
+
+fn save_login(data_path: str, login: wire.Login) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir: str = data_dir(data_path)
+    std.sys.Fs.make_dir_all(dir)?
+    restrict_dir(dir)
+    let path: str = login_path(data_path)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(login)))?
     restrict(path)
 }
 
@@ -414,6 +425,8 @@ layer App.Aol(move data_path: str, move web_root: str, port: u64): http.App need
         b.add(.Get, "/api/bots/job/{id}", 14)?
         b.add(.Get, "/api/buddy", 15)?
         b.add(.Post, "/api/buddy/setup", 16)?
+        b.add(.Get, "/api/relay", 17)?
+        b.add(.Post, "/api/relay", 18)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -439,6 +452,20 @@ layer App.Aol(move data_path: str, move web_root: str, port: u64): http.App need
 
         if route >= 10 {
             if guard(req, port) is .Some(deny) { return deny }
+        }
+
+        // The relay account key lives here, not in the browser, so clearing the browser cannot lose it.
+        if route == 17 {
+            let path: str = login_path(data_path)
+            if !(std.sys.Fs.exists(path) ?? false) { return http.Response.json(200, wire.Login {}) }
+            let bytes = std.sys.Fs.read(path) catch { _ => return err(500, "Could not open your relay account.") }
+            let login = std.json.decode_bytes<wire.Login>(bytes) catch { _ => return err(500, "Your relay account file is damaged: $path") }
+            return http.Response.json(200, login).with_header("Cache-Control", "no-store")
+        }
+        if route == 18 {
+            let login = std.json.decode_bytes<wire.Login>(req.body_bytes()) catch { _ => return err(400, "Bad relay account") }
+            save_login(data_path, login) catch { _ => return err(500, "Could not save your relay account.") }
+            return http.Response.json(200, login).with_header("Cache-Control", "no-store")
         }
 
         if route == 10 { return http.Response.json(200, public_book(data_path)) }

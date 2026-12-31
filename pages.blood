@@ -188,10 +188,10 @@ pub fn menu_items(a: App, name: str) -> Vec<Item> {
         "Help" => [Item { label: "Member Services", action: "go:help" }, Item { label: "Setup...", action: "setup" }, Item { label: "" }, Item { label: "About America Online", action: "about" }],
         "Mail Center" => [Item { label: "Read Mail", action: "go:mail", online: true }, Item { label: "Write Mail", action: "go:write", online: true }],
         "My Files" => [Item { label: "Download Manager", action: "go:download", online: true }],
-        "My AOL" => [Item { label: "Buddy List", action: "go:buddies", online: true }, Item { label: "AI Buddy...", action: "bots", online: true }, Item { label: "My Profile", action: "profile", online: true }, Item { label: "Modem Setup", action: "setup" }],
+        "My AOL" => [Item { label: "Buddy List", action: "go:buddies", online: true }, Item { label: "Real People...", action: "go:pals", online: true }, Item { label: "AI Buddy...", action: "bots", online: true }, Item { label: "My Profile", action: "profile", online: true }, Item { label: "Modem Setup", action: "setup" }],
         "Favorites" => [Item { label: "Town Square Chat", action: "go:chat", online: true }, Item { label: "Angel's Home Page", action: "go:web", online: true }, Item { label: "Games", action: "go:channel:games", online: true }, Item { label: "Modem Sounds", action: "go:modem", online: true }],
         "Internet" => [Item { label: "Go to the Web", action: "go:web", online: true }, Item { label: "Keyword or Address...", action: "keyword", online: true }],
-        "People" => [Item { label: "Town Square Chat", action: "go:chat", online: true }, Item { label: "Instant Message...", action: "go:im", online: true }, Item { label: "Buddy List", action: "go:buddies", online: true }, Item { label: "AI Buddy...", action: "bots", online: true }],
+        "People" => [Item { label: "Town Square Chat", action: "go:chat", online: true }, Item { label: "Instant Message...", action: "go:im", online: true }, Item { label: "Buddy List", action: "go:buddies", online: true }, Item { label: "Real People...", action: "go:pals", online: true }, Item { label: "AI Buddy...", action: "bots", online: true }],
         "Start" => [Item { label: "America Online", action: "app-show" }, Item { label: "" }, Item { label: "Shut Down...", action: "shutdown" }],
         _ => [],
     }
@@ -249,6 +249,8 @@ fn window(a: App, w: Win, active: bool) -> str {
         .Write => write_page(a, w),
         .Buddies => buddies_page(a),
         .Bots => bots_page(a),
+        .Pals => pals_page(a),
+        .Talk => talk_page(a, w),
         .Im => im_page(a, w),
         .Chat => chat_page(a, w),
         .Weather => weather_page(),
@@ -407,7 +409,7 @@ fn write_page(a: App, w: Win) -> str {
 
 fn buddies_page(a: App) -> str {
     let all = aol_blood.online.buddies()
-    let out: str = "<div class='col grow' style='padding:4px'><div class='well buddies'>"
+    let out: str = "<div class='col grow' style='padding:4px'><div class='well buddies'>${pals_group(a)}"
     for group in ["Buddies", "Family", "Co-Workers"] {
         let total: u64 = 0
         let on: u64 = 0
@@ -437,7 +439,7 @@ fn buddies_page(a: App) -> str {
     }
     let slim: str = "class='grow' style='padding:0'"
     out.push("</div><div class='row' style='gap:3px'>${button("buddy-im", "IM", slim)}${button("buddy-profile", "Profile", slim)}${button("go:chat", "Chat", slim)}</div>")
-    out.push("<div class='row' style='gap:3px;padding-top:3px'>${button("bots", "AI Buddy...", "class='grow' style='padding:0'")}</div></div>")
+    out.push("<div class='row' style='gap:3px;padding-top:3px'>${button("go:pals", if a.relay.news.requests.is_empty() { "Real People" } else { "Requests (${a.relay.news.requests.len()})" }, slim)}${button("bots", "AI Buddy", slim)}</div></div>")
     out
 }
 
