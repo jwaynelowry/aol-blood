@@ -80,4 +80,4 @@ Make two invites, and use `http://127.0.0.1:1999` as the address in both.
 
 ## Limits
 
-Messages are up to 1,000 characters and take about two seconds to arrive. Both people must be signed on. Each member has a request budget, so one person cannot flood the relay.
+Messages are up to 1,000 characters (fewer with emoji) and take about two seconds to arrive. Both people must be signed on. Each member has a request budget, so one person cannot flood the relay.
