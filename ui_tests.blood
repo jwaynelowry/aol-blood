@@ -134,3 +134,10 @@ test "phone numbers and speeds" {
     assert phone_text("abc") == "555-2368"
     assert thousands(28800) == "28,800" && thousands(56000) == "56,000" && thousands(1005) == "1,005"
 }
+
+test "a contributor's name opens their profile, not a fake chat" {
+    let a = online_app()
+    let r = click(mut a, "contributor:WikiWayne")
+    assert r.html.contains("github.com/jwaynelowry")
+    assert find_win(a, "im-WikiWayne").is_none()
+}

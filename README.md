@@ -32,6 +32,7 @@ Browsers do not let WebAssembly touch the page directly, so `web/loader.js` pass
 - Sign-on screen with setup, access numbers and the three-panel connection screen
 - "Welcome!", "You've got mail!", "File's done!" and "Goodbye!"
 - Mailbox that saves to disk. Buddies write back and strangers bounce.
+- A Contributors group in the Buddy List: get a change merged and your screen name is in it
 - Buddy List with door sounds, Instant Messages and profiles
 - CyberPal98, an optional AI buddy that runs on your own computer
 - Town Square chat room, ten channels, and keywords (Ctrl+K)
@@ -91,6 +92,7 @@ Run the tests with `blood test` (they need Python 3 for a mock chat server). One
 | `pages.blood` | Draws each screen |
 | `icons.blood` | Icons and the connection screen artwork |
 | `client.blood` | The WebAssembly entry points |
+| `contributors.blood` | The people in the Contributors group. Add yourself here. |
 | `modem.blood` | Modem call and program sounds |
 | `online.blood` | Mail, buddies, chat, channels, keywords |
 | `bots.blood` | Bot names, chat URLs, and reply cleanup |
@@ -98,6 +100,7 @@ Run the tests with `blood test` (they need Python 3 for a mock chat server). One
 | `setup-buddy.sh` | Downloads the pinned local buddy runtime and weights |
 | `aol_tests.blood` | Tests |
 | `bots_tests.blood` | Tests for the AI buddies |
+| `contributors_tests.blood` | Checks the Contributors list |
 | `ui_tests.blood` | Tests for the interface |
 | `web/` | Page shell, styles, the JavaScript loader and voice clips |
 
@@ -107,7 +110,7 @@ The icons were drawn for this project. The four voice lines were generated with 
 
 ## License and contributing
 
-The code is under the [MIT License](LICENSE). Anyone can use, change and share it, as long as the license notice stays with it. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+The code is under the [MIT License](LICENSE). Anyone can use, change and share it, as long as the license notice stays with it. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [good first issues](https://github.com/jwaynelowry/aol-blood/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 
 CyberPal98 downloads [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) and [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) (Apache 2.0). They are not part of this repo and keep their own licenses.
 

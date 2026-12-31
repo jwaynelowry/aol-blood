@@ -1,0 +1,47 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_VERSION: 0.0.27
+      BLOOD_SHA256: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Clang and LLD
+        run: sudo apt-get update -q && sudo apt-get install -yq clang lld
+      - name: Install Blood
+        run: |
+          file="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$file" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$file"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/blood"
+          dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -1)" >> "$GITHUB_PATH"
+      - run: blood --version
+      - run: blood check
+      - run: blood test
+      - run: ./build.sh
+      - name: Start it and load the page
+        run: |
+          ./aol_blood & server=$!
+          sleep 2
+          curl -fsS http://127.0.0.1:1998/ | grep -q 'loader.js'
+          curl -fsS -o /dev/null http://127.0.0.1:1998/assets/aol.wasm
+          curl -fsS "http://127.0.0.1:1998/audio/dial.wav?number=5552368" | head -c 4 | grep -q RIFF
+          kill "$server"

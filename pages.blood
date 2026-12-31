@@ -430,6 +430,11 @@ fn buddies_page(a: App) -> str {
         }
         out.push("<h3>Bots (${a.bots.len()}/${a.bots.len()})</h3>$rows")
     }
+    // Contributors are real people, so a double-click opens their profile and never fakes a chat.
+    out.push("<h3>Contributors</h3>")
+    for c in aol_blood.contributors.all() {
+        out.push("<button type='button' id='contributor-${esc(c.name)}' data-double='contributor:${esc(c.name)}'>${esc(c.name)}</button>")
+    }
     let slim: str = "class='grow' style='padding:0'"
     out.push("</div><div class='row' style='gap:3px'>${button("buddy-im", "IM", slim)}${button("buddy-profile", "Profile", slim)}${button("go:chat", "Chat", slim)}</div>")
     out.push("<div class='row' style='gap:3px;padding-top:3px'>${button("bots", "AI Buddy...", "class='grow' style='padding:0'")}</div></div>")

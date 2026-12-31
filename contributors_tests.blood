@@ -1,0 +1,16 @@
+namespace aol_blood.contributors
+
+test "every contributor has a valid, unique screen name and a GitHub name" {
+    let seen: Vec<str> = []
+    for c in all() {
+        assert aol_blood.online.valid_screen_name(c.name)
+        assert !aol_blood.online.is_buddy(c.name)
+        assert !c.github.is_empty() && !c.github.contains("/") && !c.github.contains("@")
+        assert !c.added.is_empty() && c.added.len() <= 60 && c.quote.len() <= 120
+        let key: str = aol_blood.online.fold_name(c.name)
+        assert !seen.contains(key)
+        seen.push(key)
+    }
+    assert find("wiki wayne") is .Some(_)
+    assert find("nobody") is .None
+}
