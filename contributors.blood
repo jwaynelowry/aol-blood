@@ -1,0 +1,36 @@
+namespace aol_blood.contributors
+
+// People whose changes were merged. Each one gets a line in the Contributors
+// group of the Buddy List.
+//
+// Adding yourself? Copy an entry, put it at the end, and send it in the same
+// pull request as your change. Screen names follow the old rules: 3 to 16
+// letters, numbers or spaces, starting with a letter.
+
+pub struct Contributor {
+    pub name: str,
+    /// GitHub username, without the @.
+    pub github: str,
+    /// What you added, in a few words.
+    pub added: str,
+    /// Your profile quote. Keep it friendly.
+    pub quote: str,
+}
+
+pub fn all() -> Vec<Contributor> {
+    [
+        Contributor { name: "WikiWayne", github: "jwaynelowry", added: "Started the project", quote: "Mom still needs the phone." },
+    ]
+}
+
+pub fn find(name: str) -> Option<Contributor> {
+    let want: str = aol_blood.online.fold_name(name)
+    for c in all() {
+        if aol_blood.online.fold_name(c.name) == want { return .Some(c.clone()) }
+    }
+    .None
+}
+
+pub fn profile(c: Contributor) -> str {
+    "Screen Name: ${c.name}\nAdded: ${c.added}\nGitHub: github.com/${c.github}\nQuote: \"${c.quote}\""
+}

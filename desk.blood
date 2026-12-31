@@ -532,7 +532,7 @@ fn channels_window(mut a: App) {
 }
 
 fn buddies_window(mut a: App) {
-    let tall: f64 = if a.bots.is_empty() { 300.0 } else { 340.0 }
+    let tall: f64 = if a.bots.is_empty() { 330.0 } else { 370.0 }
     let _ = open(mut a, Win { id: "buddies", pane: .Buddies, title: "Buddy List", icon: "buddy", w: 172.0, h: tall, x: -8.0, y: 8.0, anchor: .Right })
 }
 
@@ -1063,6 +1063,9 @@ fn act(mut a: App, line: str, e: Event) {
             } else {
                 profile(mut a, who)
             }
+        }
+        "contributor" => {
+            if aol_blood.contributors.find(arg) is .Some(c) { note(mut a, "Contributor", aol_blood.contributors.profile(c), "myaol") }
         }
         "im" => im_window(mut a, arg, false),
         "im-send" => send_im(mut a, arg),
